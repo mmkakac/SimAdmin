@@ -7,11 +7,12 @@ USE_PROCD=1
 
 INSTALL_DIR=/opt/simadmin
 DATA_DIR=/opt/simadmin
-MWD_PID=/var/run/simadmin-modem-watchdog.pid
+# 开机延时标记：/var/run 是 tmpfs，重启后自动消失
+DELAY_MARK=/var/run/simadmin.boot-delay
 
 start_service() {
 	config_load simadmin
-	local enabled port host wwan data_dir install_dir
+	local enabled port host wwan data_dir install_dir boot_delay
 	config_get_bool enabled main enabled 1
 	config_get port main port 3000
 	config_get host main host "0.0.0.0"
@@ -19,8 +20,22 @@ start_service() {
 	config_get data_dir main data_dir "$DATA_DIR"
 	config_get install_dir main install_dir "$INSTALL_DIR"
 	config_get rust_log main rust_log "info"
+	config_get boot_delay main boot_delay 180
 
 	[ "$enabled" = "1" ] || { logger -t simadmin "disabled by uci"; return 0; }
+
+	# 开机延时启动：等 ModemManager / 基带把 modem 拉起来之后再启动服务，
+	# 避免引擎在 modem 还没注册好时就去发 AT 命令而失败。
+	# 只在开机首次调用时延时；手动 /etc/init.d/simadmin start|restart 立即启动。
+	case "$boot_delay" in
+		''|*[!0-9]*) boot_delay=0 ;;
+	esac
+	if [ "$boot_delay" -gt 0 ] && [ ! -f "$DELAY_MARK" ]; then
+		touch "$DELAY_MARK"
+		logger -t simadmin "boot delay: simadmin will start in ${boot_delay}s"
+		( sleep "$boot_delay"; /etc/init.d/simadmin start >/dev/null 2>&1 ) &
+		return 0
+	fi
 
 	mkdir -p "$data_dir"
 	# 上游二进制默认在「可执行文件同级」读写 config.json / data.db，
@@ -35,16 +50,7 @@ start_service() {
 	[ -x "$install_dir/bin/mm-debug-ensure" ] && "$install_dir/bin/mm-debug-ensure" >/dev/null 2>&1
 
 	# 等 ModemManager 就绪并确保 modem 处于 enabled（否则 VoLTE 引擎拿不到 QMI/AT）
-	[ -x "$install_dir/bin/modem-ready" ] && ( "$install_dir/bin/modem-ready" 30 >/dev/null 2>&1 & )
-
-	# 常驼看护：引擎 IMS 启动失败后会清理上下文并把 modem 打回 disabled，
-	# 随后 supervisor「不碰硬件等注册」，导致一直无网络（看起来像飞行模式）。
-	config_get_bool modem_watchdog main modem_watchdog 1
-	config_get mwd_interval main modem_watchdog_interval 30
-	if [ "$modem_watchdog" = "1" ] && [ -x "$install_dir/bin/modem-watchdog" ]; then
-		[ -f "$MWD_PID" ] && kill "$(cat "$MWD_PID" 2>/dev/null)" 2>/dev/null
-		( INTERVAL="$mwd_interval" "$install_dir/bin/modem-watchdog" >/dev/null 2>&1 & echo $! > "$MWD_PID" )
-	fi
+	[ -x "$install_dir/bin/modem-ready" ] && "$install_dir/bin/modem-ready" 30 >/dev/null 2>&1
 
 	procd_open_instance
 	procd_set_param command "$install_dir/simadmin" serve --port "$port" --host "$host"
@@ -63,7 +69,6 @@ start_service() {
 
 stop_service() {
 	# 让 VoLTE 引擎先优雅退出（上游会在退出时还原 IMS 网卡/路由）
-	[ -f "$MWD_PID" ] && kill "$(cat "$MWD_PID" 2>/dev/null)" 2>/dev/null && rm -f "$MWD_PID"
 	killall -TERM simadmin 2>/dev/null
 	sleep 1
 }
