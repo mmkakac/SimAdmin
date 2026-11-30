@@ -12,7 +12,6 @@ config main 'main'
 	#   option rust_log 'info,simadmin::sms_listener=warn'
 	# 只保留警告以上：option rust_log 'warn'
 	option rust_log 'info'
-	# modem 看护：连续两次发现 modem 处于 disabled 就补一次 enable，
-	# 避免「开机后一直无网络、要手动关一次飞行模式」。暂停：touch /etc/simadmin.modem-watchdog.off
-	option modem_watchdog '1'
-	option modem_watchdog_interval '30'
+	# 开机延时启动（秒）。开机首次启动时先等这么久再拉起服务，
+	# 让 ModemManager / 基带先完成驻网；手动 start/restart 立即生效。0 = 不延时。
+	option boot_delay '180'
