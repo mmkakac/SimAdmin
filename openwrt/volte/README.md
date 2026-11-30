@@ -188,3 +188,21 @@ chain volte_ipsec {
 
 v1.2.5 源码公开的变更集中在短信验证码提取、OTA 页面、D-Bus 驻网检测；
 VoLTE 实现仍是上游独立分发的预编译二进制（`edition: volte`、`aarch64-unknown-linux-musl`、UPX 打包）。
+
+## 开机延时启动
+
+设备上 ModemManager / 基带把 modem 拉起来需要时间，引擎启动过早会在 modem 还没
+驻网时就去发 `AT+CIMI` 等命令，失败后清理 IMS 上下文并把 modem 打回 `disabled`，
+表现为「开机后一直无网络 / 像飞行模式」，只能手动关一次飞行模式才恢复。
+
+因此 init 在**开机首次启动**时会先等待 `boot_delay` 秒（默认 180 = 3 分钟）再拉起服务；
+期间会打印一条 `boot delay: simadmin will start in 180s`。手动
+`/etc/init.d/simadmin start|restart` 不受影响，立即启动。
+
+```sh
+uci set simadmin.main.boot_delay='300'   # 改成 5 分钟
+uci set simadmin.main.boot_delay='0'     # 关闭延时
+uci commit simadmin
+```
+
+延时标记放在 `/var/run/simadmin.boot-delay`（tmpfs，重启自动清零，不会影响下一次开机）。
