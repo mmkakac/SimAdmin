@@ -98,7 +98,10 @@ case "$action" in
 		retries=$(retries_info)
 		auto_unlock=$(uci -q get simadmin.main.pin_auto_unlock 2>/dev/null)
 		[ "$auto_unlock" = "1" ] && auto_json=true || auto_json=false
-		reply ok "Success" "{\"lock\":\"$(json_escape "$lock")\",\"retries\":\"$(json_escape "$retries")\",\"auto_unlock\":$auto_json}"
+		# PIN 保护开关状态只能靠 AT 查询（MM 的 lock 只表示当前是否被锁）
+		protect=$("$PIN_BIN" protect 2>/dev/null)
+		[ -n "$protect" ] || protect=unknown
+		reply ok "Success" "{\"lock\":\"$(json_escape "$lock")\",\"retries\":\"$(json_escape "$retries")\",\"protect\":\"$(json_escape "$protect")\",\"auto_unlock\":$auto_json}"
 		;;
 	debug)
 		# 面板排障用：把关键命令的原始输出回给前端

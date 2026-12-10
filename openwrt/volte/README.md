@@ -111,6 +111,10 @@ uci commit simadmin
 
 注意：`pin_code` 明文保存在 `/etc/config/simadmin`（root 可读），请按需限制设备访问权限。
 
+开关 PIN 校验时如果报 `QMI protocol error (26): 'NoEffect'`，说明模组 QMI 固件没实现
+UIM 的 PIN 保护设置，脚本会自动改用 AT 通道（`AT+CLCK="SC",1,"PIN"`，需要 MM 处于 debug
+级别）重试；两条路都不通就是固件真的不支持，只能用别的设备/读卡器改。
+
 面板读不到状态时（提示"未检测到 modem"），点面板右上角「诊断」，
 会直接列出 PATH、mmcli 路径/版本、`mmcli -L` 与 `mmcli -m any` 的原始输出。
 接口只依赖 `mmcli -m any` 的人可读输出，不需要 `-K`（MM 1.20+ 才有）。

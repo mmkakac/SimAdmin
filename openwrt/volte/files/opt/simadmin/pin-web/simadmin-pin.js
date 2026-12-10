@@ -103,8 +103,12 @@
       }
       var d = res.data || {};
       var lock = d.lock || 'unknown';
+      var protect = d.protect === 'on' ? 'PIN 校验：已开启'
+        : d.protect === 'off' ? 'PIN 校验：已关闭'
+        : d.protect === 'unknown' ? 'PIN 校验：未知（AT 查询失败）' : '';
       statusEl.textContent =
-        '锁状态：' + (LOCK_LABEL[lock] || lock) + (d.retries ? '　' + d.retries : '');
+        '锁状态：' + (LOCK_LABEL[lock] || lock) + (protect ? '　' + protect : '') +
+        (d.retries ? '　' + d.retries : '');
       autoEl.checked = !!d.auto_unlock;
     }).catch(function (err) {
       statusEl.textContent = err.message;

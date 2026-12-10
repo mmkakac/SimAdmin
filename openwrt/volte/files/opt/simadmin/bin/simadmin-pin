@@ -75,6 +75,7 @@ do_status() {
 	retries=$(mmcli -m any 2>/dev/null | sed -n 's/.*| *unlock retries: *//p' | head -n 1)
 	echo "lock:  ${lock:-unknown}"
 	[ -n "$retries" ] && echo "retries: $retries"
+	echo "pin-protection: $(query_pin_protection)"
 }
 
 do_unlock() {
@@ -98,7 +99,46 @@ do_unlock() {
 			return 0
 			;;
 	esac
+	# AT 通道兜底：AT+CPIN="PIN"
+	if at_command "AT+CPIN=\"$pin\""; then
+		echo "SIM 已解锁（经 AT 通道）"
+		return 0
+	fi
 	die "解锁失败：$out"
+}
+
+# 通过 AT 通道执行（需要 ModemManager 处于 debug 级别，init 里的 mm-debug-ensure 会保证）
+at_command() {
+	out=$(mmcli -m any --command="$1" 2>&1)
+	case "$out" in
+		*"'OK'"*) return 0 ;;
+		*debug*)
+			printf '%s\n' "$out" >&2
+			echo "提示：AT 通道要求 ModemManager 处于 debug 级别，先执行 /opt/simadmin/bin/mm-debug-ensure" >&2
+			return 1
+			;;
+		*)
+			printf '%s\n' "$out" >&2
+			return 1
+			;;
+	esac
+}
+
+# 查询 PIN 保护是否开启：AT+CLCK="SC",2 → "+CLCK: 1" 表示已开启。
+# 注意 ModemManager 的 lock 字段只表示"当前是否被锁"，解锁后就是 none，
+# 不能用来判断 PIN 保护有没有开启，所以这里走 AT 查询。
+query_pin_protection() {
+	out=$(mmcli -m any --command='AT+CLCK="SC",2' 2>&1)
+	case "$out" in
+		*"+CLCK: 1"*) echo "on" ;;
+		*"+CLCK: 0"*) echo "off" ;;
+		*) echo "unknown" ;;
+	esac
+}
+
+# 当前锁状态（人可读解析，不依赖 -K）
+current_lock() {
+	mmcli -m any 2>/dev/null | sed -n 's/.*| *lock: *//p' | head -n 1
 }
 
 do_enable_disable() {
@@ -108,15 +148,44 @@ do_enable_disable() {
 	ensure_modem || die "未检测到 modem"
 	sim=$(sim_path)
 	[ -n "$sim" ] || sim=any
+
 	if [ "$action" = "enable" ]; then
 		flag=--enable-pin
+		at_flag=1
+		want_word="开启"
 	else
 		flag=--disable-pin
+		at_flag=0
+		want_word="关闭"
 	fi
+
+	# 想开启但已经是锁定状态 → 本来就开着，直接算成功
+	if [ "$at_flag" = "1" ]; then
+		case "$(current_lock)" in
+			sim-pin|sim-pin2)
+				echo "PIN 校验已经是开启状态（lock=$(current_lock)）"
+				return 0
+				;;
+		esac
+	fi
+
 	if out=$(mmcli -i "$sim" "$flag" --pin="$pin" 2>&1); then
 		echo "OK"
 		return 0
 	fi
+
+	# QMI 固件不支持 UIM set-protection 时会报 NoEffect / NotSupported，
+	# 这种情况改用 AT 通道：AT+CLCK="SC",<1|0>,"PIN"
+	case "$out" in
+		*NoEffect*|*"No effect"*|*NotSupported*|*"not supported"*)
+			log "QMI 拒绝（$out），改用 AT+CLCK 兜底"
+			if at_command "AT+CLCK=\"SC\",$at_flag,\"$pin\""; then
+				echo "OK（经 AT 通道${want_word}）"
+				return 0
+			fi
+			die "${want_word}失败：QMI 报 NoEffect，AT 通道也不被接受，说明模组固件不支持设置 PIN 保护"
+			;;
+	esac
 	die "$action 失败：$out"
 }
 
@@ -129,6 +198,10 @@ do_change() {
 	[ -n "$sim" ] || sim=any
 	if out=$(mmcli -i "$sim" --change-pin="$new" --pin="$old" 2>&1); then
 		echo "PIN 已修改"
+		return 0
+	fi
+	if at_command "AT+CPWD=\"SC\",\"$old\",\"$new\""; then
+		echo "PIN 已修改（经 AT 通道）"
 		return 0
 	fi
 	die "修改失败：$out"
@@ -171,9 +244,10 @@ shift 2>/dev/null || true
 
 case "$cmd" in
 	status) do_status ;;
+	protect) query_pin_protection ;;
 	unlock) do_unlock "$@" ;;
 	enable|disable) do_enable_disable "$cmd" "$@" ;;
 	change) do_change "$@" ;;
 	boot) do_boot ;;
-	*) echo "用法：$PROG {status|unlock|enable|disable|change|boot}" >&2; exit 2 ;;
+	*) echo "用法：$PROG {status|protect|unlock|enable|disable|change|boot}" >&2; exit 2 ;;
 esac
