@@ -23,6 +23,7 @@ PATH="/usr/sbin:/usr/bin:/sbin:/bin:/opt/simadmin/bin:$PATH"
 export PATH
 
 PIN_BIN=/opt/simadmin/bin/simadmin-pin
+SECRET_BIN=/opt/simadmin/bin/simadmin-secret
 
 # mmcli 位置不固定（/usr/bin 或 /usr/sbin），自己找一下
 find_mmcli() {
@@ -98,10 +99,20 @@ case "$action" in
 		retries=$(retries_info)
 		auto_unlock=$(uci -q get simadmin.main.pin_auto_unlock 2>/dev/null)
 		[ "$auto_unlock" = "1" ] && auto_json=true || auto_json=false
+		# 只回"有没有存、怎么存的"，永不回显 PIN 本身
+		st=$("$SECRET_BIN" status 2>/dev/null)
+		has_pin=0 storage=none
+		case "$st" in
+			*"has=1"*) has_pin=1 ;;
+		esac
+		case "$st" in
+			*mode=aes*) storage=aes ;;
+			*mode=plain*) storage=plain ;;
+		esac
 		# PIN 保护开关状态只能靠 AT 查询（MM 的 lock 只表示当前是否被锁）
 		protect=$("$PIN_BIN" protect 2>/dev/null)
 		[ -n "$protect" ] || protect=unknown
-		reply ok "Success" "{\"lock\":\"$(json_escape "$lock")\",\"retries\":\"$(json_escape "$retries")\",\"protect\":\"$(json_escape "$protect")\",\"auto_unlock\":$auto_json}"
+		reply ok "Success" "{\"lock\":\"$(json_escape "$lock")\",\"retries\":\"$(json_escape "$retries")\",\"protect\":\"$(json_escape "$protect")\",\"auto_unlock\":$auto_json,\"has_pin\":$has_pin,\"storage\":\"$storage\"}"
 		;;
 	debug)
 		# 面板排障用：把关键命令的原始输出回给前端
@@ -137,10 +148,10 @@ case "$action" in
 		code=$?
 		# 改了 PIN 且开着自动解锁时，同步 uci 里保存的 pin_code，避免下次开机用旧码
 		if [ $code -eq 0 ]; then
-			if [ "$(uci -q get simadmin.main.pin_auto_unlock 2>/dev/null)" = "1" ]; then
-				uci set simadmin.main.pin_code="$new"
-				uci commit simadmin
-			fi
+			# 已保存过 PIN（自动解锁在用）就跟着改成新码，否则下次开机会用旧码
+			case "$("$SECRET_BIN" status 2>/dev/null)" in
+				*has=1*) "$SECRET_BIN" set "$new" >/dev/null 2>&1 ;;
+			esac
 			reply ok "PIN 码已修改" "{}"
 		fi
 		reply error "$out"
@@ -151,13 +162,28 @@ case "$action" in
 			0|false|no|'') want=0 ;;
 			*) reply error "enabled 参数不合法" ;;
 		esac
-		if [ "$want" = "1" ] && [ -z "$pin" ]; then
-			reply error "开启自动解锁需要填写 PIN 码"
+		if [ "$want" = "1" ]; then
+			if [ -n "$pin" ]; then
+				saved=$("$SECRET_BIN" set "$pin" 2>&1) || reply error "保存 PIN 失败：$saved"
+			else
+				case "$("$SECRET_BIN" status 2>/dev/null)" in
+					*has=1*) : ;;
+					*) reply error "开启自动解锁需要先填写 PIN 码" ;;
+				esac
+			fi
 		fi
 		uci set simadmin.main.pin_auto_unlock="$want"
-		[ -n "$pin" ] && uci set simadmin.main.pin_code="$pin"
+		# 历史遗留的明文 PIN 一律清掉
+		uci -q delete simadmin.main.pin_code
 		uci commit simadmin
-		reply ok "$([ "$want" = "1" ] && echo '已开启开机自动解锁' || echo '已关闭开机自动解锁')" "{\"auto_unlock\":$([ "$want" = "1" ] && echo true || echo false)}"
+		reply ok "$([ "$want" = "1" ] && echo '已开启开机自动解锁（PIN 已加密保存）' || echo '已关闭开机自动解锁（已保存的 PIN 仍在）')" "{\"auto_unlock\":$([ "$want" = "1" ] && echo true || echo false)}"
+		;;
+	clear_pin)
+		uci set simadmin.main.pin_auto_unlock=0
+		uci -q delete simadmin.main.pin_code
+		uci commit simadmin
+		out=$("$SECRET_BIN" clear 2>&1)
+		reply ok "$out" "{}"
 		;;
 	*)
 		reply error "未知 action: $action"

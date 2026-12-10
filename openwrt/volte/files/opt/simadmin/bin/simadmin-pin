@@ -14,11 +14,15 @@
 #
 # uci 配置（/etc/config/simadmin，section main）：
 #   option pin_auto_unlock '1'    开机自动解锁（0/1，默认 0）
-#   option pin_code '1234'        自动解锁使用的 PIN1
+#
+# PIN 本身不再写在 uci 里：由 simadmin-secret 加密保存到 /etc/simadmin/pin.enc
+# （AES-256-CBC + 设备绑定密钥，600）。旧的 option pin_code 会在首次使用时
+# 自动迁移过去并从 uci 删除。
 #
 # 退出码：0 成功；1 失败；2 参数错误；3 未检测到 SIM / modem
 
 PROG=simadmin-pin
+BIN_DIR=$(dirname "$0")
 
 log() {
 	logger -t "$PROG" "$*"
@@ -242,11 +246,31 @@ do_change() {
 }
 
 # 开机自动解锁：只有 uci 里 pin_auto_unlock=1 且 pin_code 非空才执行
+# 读取自动解锁用的 PIN：优先加密存储，其次做旧配置迁移
+pin_from_store() {
+	secret="$BIN_DIR/simadmin-secret"
+	[ -x "$secret" ] || return 1
+	pin=$("$secret" get 2>/dev/null)
+	if [ -z "$pin" ]; then
+		# 旧版把 PIN 明文写在 uci 里，这里静默迁移到加密存储并删掉明文
+		legacy=$(uci_get pin_code "")
+		if [ -n "$legacy" ]; then
+			if "$secret" set "$legacy" >/dev/null 2>&1; then
+				uci -q delete simadmin.main.pin_code
+				uci -q commit simadmin
+				log "已把 uci 中的明文 PIN 迁移到加密存储"
+				pin=$legacy
+			fi
+		fi
+	fi
+	[ -n "$pin" ] && printf '%s' "$pin"
+}
+
 do_boot() {
 	auto=$(uci_get pin_auto_unlock 0)
 	[ "$auto" = "1" ] || [ "$auto" = "true" ] || [ "$auto" = "yes" ] || exit 0
-	pin=$(uci_get pin_code "")
-	[ -n "$pin" ] || { log "pin_auto_unlock 已开启但 pin_code 为空，跳过"; exit 0; }
+	pin=$(pin_from_store)
+	[ -n "$pin" ] || { log "pin_auto_unlock 已开启但未保存 PIN，跳过"; exit 0; }
 
 	# 等 modem / SIM 就绪，最多约 60 秒
 	i=0

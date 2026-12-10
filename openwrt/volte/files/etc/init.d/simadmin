@@ -22,6 +22,7 @@ start_service() {
 	config_get rust_log main rust_log "info"
 	config_get boot_delay main boot_delay 180
 	config_get_bool pin_auto_unlock main pin_auto_unlock 0
+	# 旧版本把 PIN 明文写在 uci（pin_code），仅用于迁移
 	config_get pin_code main pin_code ""
 
 	[ "$enabled" = "1" ] || { logger -t simadmin "disabled by uci"; return 0; }
@@ -56,7 +57,8 @@ start_service() {
 
 	# SIM PIN 开机自动解锁：必须在拉起服务之前完成，否则引擎拿到的是锁定的 SIM
 	# （表现为 AT+CIMI 失败 → VoLTE 上下文清理 → modem 被禁用）。
-	if [ "$pin_auto_unlock" = "1" ] && [ -n "$pin_code" ] && [ -x "$install_dir/bin/simadmin-pin" ]; then
+	if [ "$pin_auto_unlock" = "1" ] && [ -x "$install_dir/bin/simadmin-pin" ] && \
+		{ [ -x "$install_dir/bin/simadmin-secret" ] && [ -n "$("$install_dir/bin/simadmin-secret" get 2>/dev/null)" ]; }; then
 		logger -t simadmin "auto unlocking SIM PIN"
 		"$install_dir/bin/simadmin-pin" unlock "$pin_code" >/dev/null 2>&1 || \
 			logger -t simadmin "SIM PIN auto unlock failed"

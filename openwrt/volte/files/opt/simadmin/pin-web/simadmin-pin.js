@@ -52,7 +52,8 @@
     '<label style="display:flex;align-items:center;gap:6px;margin-bottom:6px">' +
     '<input data-auto type="checkbox" /> 开机自动解锁（用上面的 PIN）</label>' +
     '<div data-msg style="min-height:18px;color:#2e7d32;word-break:break-all"></div>' +
-    '<div style="color:#999;font-size:11px;margin-top:6px">PIN 保存在 /etc/config/simadmin（明文，root 可读）</div>';
+    '<div data-store style="color:#666;font-size:11px;margin-top:6px">存储状态：读取中…</div>' +
+    '<div data-clear style="cursor:pointer;color:#c62828;font-size:11px;margin-top:4px">清除已保存的 PIN</div>';
 
   document.body.appendChild(btn);
   document.body.appendChild(panel);
@@ -62,6 +63,7 @@
   var pinEl = panel.querySelector('[data-pin]');
   var newPinEl = panel.querySelector('[data-newpin]');
   var autoEl = panel.querySelector('[data-auto]');
+  var storeEl = panel.querySelector('[data-store]');
 
   function say(text, ok) {
     msgEl.style.whiteSpace = 'normal';
@@ -110,6 +112,15 @@
         '锁状态：' + (LOCK_LABEL[lock] || lock) + (protect ? '　' + protect : '') +
         (d.retries ? '　' + d.retries : '');
       autoEl.checked = !!d.auto_unlock;
+      if (!d.has_pin) {
+        storeEl.textContent = '存储状态：未保存 PIN（开启自动解锁时会加密保存）';
+      } else if (d.storage === 'aes') {
+        storeEl.textContent = '存储状态：已加密保存（AES-256，设备绑定密钥，600）';
+      } else if (d.storage === 'plain') {
+        storeEl.textContent = '存储状态：明文保存（缺 openssl，建议 opkg install openssl-util 后重新保存）';
+      } else {
+        storeEl.textContent = '存储状态：已保存';
+      }
     }).catch(function (err) {
       statusEl.textContent = err.message;
     });
@@ -129,6 +140,11 @@
     var open = panel.style.display === 'block';
     panel.style.display = open ? 'none' : 'block';
     if (!open) refresh();
+  });
+
+  panel.querySelector('[data-clear]').addEventListener('click', function () {
+    if (!window.confirm('确定清除已保存的 PIN？清除后会同时关闭开机自动解锁。')) return;
+    run('clear_pin', {});
   });
 
   panel.querySelector('[data-close]').addEventListener('click', function () {
@@ -171,9 +187,13 @@
   autoEl.addEventListener('change', function () {
     var pin = (pinEl.value || '').trim();
     if (autoEl.checked && !/^\d{4,8}$/.test(pin)) {
-      autoEl.checked = false;
-      say('开启自动解锁需要先填写 PIN 码', false);
-      return;
+      // 已经存过 PIN 就不必每次重新输入
+      var stored = storeEl.textContent.indexOf('未保存') === -1;
+      if (!stored) {
+        autoEl.checked = false;
+        say('开启自动解锁需要先填写 PIN 码', false);
+        return;
+      }
     }
     run('auto', { enabled: autoEl.checked ? '1' : '0', pin: pin });
   });

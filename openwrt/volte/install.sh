@@ -66,6 +66,33 @@ install_pin_panel() {
 	fi
 }
 
+# ---------------------------------------------------------------
+# PIN 加密存储的目录与权限
+#   /etc/simadmin/{key,pin.enc} 600，目录 700
+#   /etc/simadmin 要排除在 sysupgrade 备份之外，否则加密后的 PIN
+#   会跟着备份包一起走（虽然解不开，但没必要外带；且换机后 key 不匹配）
+# ---------------------------------------------------------------
+setup_pin_secret() {
+	mkdir -p /etc/simadmin
+	chmod 700 /etc/simadmin
+	for f in /etc/simadmin/key /etc/simadmin/pin.enc /etc/simadmin/pin.plain /etc/simadmin/pin.mode; do
+		[ -f "$f" ] && chmod 600 "$f"
+	done
+	if [ ! -f /etc/sysupgrade.conf ] || ! grep -qx '/etc/simadmin' /etc/sysupgrade.conf; then
+		printf '/etc/simadmin\n' >> /etc/sysupgrade.conf
+		echo "==> 已把 /etc/simadmin 排除在系统备份之外"
+	fi
+	# 加密依赖 openssl 命令行；缺失时尝试装一次，装不上会退化为 600 明文并在面板标注
+	if ! command -v openssl >/dev/null 2>&1; then
+		echo "==> 未检测到 openssl，尝试安装 openssl-util（PIN 加密需要）"
+		opkg update >/dev/null 2>&1 || true
+		opkg install openssl-util >/dev/null 2>&1 || \
+			echo "!! openssl-util 安装失败：PIN 会以 600 权限明文保存，面板会如实标注"
+	fi
+}
+
+setup_pin_secret
+
 install_pin_panel
 
 cp -f "$BUNDLE_DIR/files/etc/init.d/simadmin" /etc/init.d/simadmin

@@ -102,7 +102,8 @@ simadmin-pin change 1234 5678       # 修改 PIN1
 
 ```sh
 uci set simadmin.main.pin_auto_unlock='1'
-uci set simadmin.main.pin_code='1234'
+# PIN 不再写在 uci 里，用加密存储：
+simadmin-secret set 1234
 uci commit simadmin
 ```
 
@@ -114,7 +115,31 @@ uci commit simadmin
 服务拉起后还有一次性的 `simadmin-modem-nudge`：头两分钟内检查 3 次，`disabled` 就
 `mmcli -m any -e`，`locked` 就重发 PIN，状态正常立即退出——跑完不留后台进程。
 
-注意：`pin_code` 明文保存在 `/etc/config/simadmin`（root 可读），请按需限制设备访问权限。
+### PIN 的存储位置与加密
+
+PIN 默认**不落明文**：由 `simadmin-secret` 用 AES-256-CBC 加密存到
+`/etc/simadmin/pin.enc`（600），主密钥 = `sha256(/etc/simadmin/key + 设备标识)`，
+`key` 是首次保存时用 `/dev/urandom` 生成的 32 字节随机值（600）。`/etc/simadmin`
+已写入 `/etc/sysupgrade.conf` 的排除列表，不会跟着系统备份外带。
+
+```sh
+simadmin-secret status        # has=1 mode=aes backend=openssl
+simadmin-secret set 1234      # 保存（覆盖）
+simadmin-secret get           # 输出明文，仅内部使用
+simadmin-secret rotate-key    # 换密钥后用新密钥重新加密
+simadmin-secret clear         # 清除
+```
+
+**边界要说清楚**：密钥和密文在同一台设备上，能拿到 root、或整片 dump flash 的人
+仍然解得开。它防的是 uci 导出、sysupgrade 备份、贴日志、同机非 root 进程读取这些
+最常见的泄露路径，不是防有物理权限的攻击者。
+
+换机 / 重刷固件 / 恢复旧备份时 `key` 不在，PIN 需要重新用 `simadmin-secret set` 录一次。
+
+如果系统没有 `openssl`（`openssl-util` 装不上），会退化为 600 权限的
+`/etc/simadmin/pin.plain`，`simadmin-secret status` 与网页面板都会如实显示 `mode=plain`。
+
+旧版本写在 uci 里的 `option pin_code` 会在首次启动时自动迁移到加密存储并从 uci 删除。
 
 开关 PIN 校验时如果报 `QMI protocol error (26): 'NoEffect'`，说明模组 QMI 固件没实现
 UIM 的 PIN 保护设置，脚本会自动改用 AT 通道（`AT+CLCK="SC",1,"PIN"`，需要 MM 处于 debug
