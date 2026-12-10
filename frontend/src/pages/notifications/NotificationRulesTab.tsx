@@ -122,6 +122,20 @@ export default function NotificationRulesTab({
       matcher: { ...rule.matcher, values: cleaned, value: cleaned[0] ?? '' },
     })
   }
+  const keywordHint = (operator: MatcherOperator): string => {
+    switch (operator) {
+      case 'always':
+        return '匹配内容（匹配方式为“始终匹配”，无需填写）'
+      case 'not_contains':
+        return '匹配内容：可添加多个关键词，出现其中任意一个就不转发'
+      case 'equals':
+        return '匹配内容：可添加多个关键词，与其中任意一个相等即转发'
+      case 'regex':
+        return '匹配内容：可添加多个正则，任意一个命中即转发'
+      default:
+        return '匹配内容：可添加多个关键词，任意一个命中即转发'
+    }
+  }
   const commitKeywordDraft = (rule: NotificationRule) => {
     const draft = keywordDrafts[rule.id] ?? ''
     if (!draft.trim()) return
@@ -445,7 +459,7 @@ export default function NotificationRulesTab({
                           </TextField>
                           <Box>
                             <Typography variant="caption" color="text.secondary">
-                              匹配内容（可添加多个关键词，任一命中即匹配）
+                              {keywordHint(rule.matcher.operator)}
                             </Typography>
                             <Box display="flex" flexWrap="wrap" alignItems="center" gap={1} mt={0.75}>
                               {ruleKeywords(rule).map((keyword, index) => (
