@@ -57,11 +57,18 @@ start_service() {
 
 	# SIM PIN 开机自动解锁：必须在拉起服务之前完成，否则引擎拿到的是锁定的 SIM
 	# （表现为 AT+CIMI 失败 → VoLTE 上下文清理 → modem 被禁用）。
-	if [ "$pin_auto_unlock" = "1" ] && [ -x "$install_dir/bin/simadmin-pin" ] && \
-		{ [ -x "$install_dir/bin/simadmin-secret" ] && [ -n "$("$install_dir/bin/simadmin-secret" get 2>/dev/null)" ]; }; then
+	# 走 simadmin-pin boot：它会自己等 SIM 就绪（最多约 60 秒）、从加密存储取 PIN，
+	# 并把失败原因写进日志，不再静默跳过。
+	if [ "$pin_auto_unlock" = "1" ] && [ -x "$install_dir/bin/simadmin-pin" ]; then
+		# 明文存储且已有 openssl 时先升级为加密存储（幂等，失败不影响解锁）
+		[ -x "$install_dir/bin/simadmin-secret" ] && \
+			"$install_dir/bin/simadmin-secret" reencrypt >/dev/null 2>&1
 		logger -t simadmin "auto unlocking SIM PIN"
-		"$install_dir/bin/simadmin-pin" unlock "$pin_code" >/dev/null 2>&1 || \
-			logger -t simadmin "SIM PIN auto unlock failed"
+		if out=$("$install_dir/bin/simadmin-pin" boot 2>&1); then
+			logger -t simadmin "SIM PIN auto unlock ok${out:+: $out}"
+		else
+			logger -t simadmin "SIM PIN auto unlock failed: ${out:-无输出}（检查 simadmin-secret status / SIM 是否已锁死）"
+		fi
 		# 解锁会让 ModemManager 重新初始化 SIM，modem 常常回到 disabled；
 		# 引擎在 waiting_for_network 阶段不会自己去 enable，所以这里必须再确认一次。
 		[ -x "$install_dir/bin/modem-ready" ] && "$install_dir/bin/modem-ready" 60 >/dev/null 2>&1

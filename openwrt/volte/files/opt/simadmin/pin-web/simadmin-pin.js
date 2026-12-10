@@ -117,7 +117,12 @@
       } else if (d.storage === 'aes') {
         storeEl.textContent = '存储状态：已加密保存（AES-256，设备绑定密钥，600）';
       } else if (d.storage === 'plain') {
-        storeEl.textContent = '存储状态：明文保存（缺 openssl，建议 opkg install openssl-util 后重新保存）';
+        if (d.crypto === 'openssl') {
+          storeEl.innerHTML = '存储状态：明文保存　' +
+            '<span data-upgrade style="cursor:pointer;color:#1976d2;text-decoration:underline">立即升级为加密</span>';
+        } else {
+          storeEl.textContent = '存储状态：明文保存（系统缺 openssl，先 opkg install openssl-util）';
+        }
       } else {
         storeEl.textContent = '存储状态：已保存';
       }
@@ -145,6 +150,13 @@
   panel.querySelector('[data-clear]').addEventListener('click', function () {
     if (!window.confirm('确定清除已保存的 PIN？清除后会同时关闭开机自动解锁。')) return;
     run('clear_pin', {});
+  });
+
+  panel.addEventListener('click', function (event) {
+    var t = event.target;
+    if (t && t.getAttribute && t.getAttribute('data-upgrade') !== null) {
+      run('reencrypt', {});
+    }
   });
 
   panel.querySelector('[data-close]').addEventListener('click', function () {

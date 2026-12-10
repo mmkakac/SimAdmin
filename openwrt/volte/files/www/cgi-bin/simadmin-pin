@@ -101,9 +101,12 @@ case "$action" in
 		[ "$auto_unlock" = "1" ] && auto_json=true || auto_json=false
 		# 只回"有没有存、怎么存的"，永不回显 PIN 本身
 		st=$("$SECRET_BIN" status 2>/dev/null)
-		has_pin=0 storage=none
+		has_pin=0 storage=none backend=none
 		case "$st" in
 			*"has=1"*) has_pin=1 ;;
+		esac
+		case "$st" in
+			*backend=openssl*) backend=openssl ;;
 		esac
 		case "$st" in
 			*mode=aes*) storage=aes ;;
@@ -112,7 +115,7 @@ case "$action" in
 		# PIN 保护开关状态只能靠 AT 查询（MM 的 lock 只表示当前是否被锁）
 		protect=$("$PIN_BIN" protect 2>/dev/null)
 		[ -n "$protect" ] || protect=unknown
-		reply ok "Success" "{\"lock\":\"$(json_escape "$lock")\",\"retries\":\"$(json_escape "$retries")\",\"protect\":\"$(json_escape "$protect")\",\"auto_unlock\":$auto_json,\"has_pin\":$has_pin,\"storage\":\"$storage\"}"
+		reply ok "Success" "{\"lock\":\"$(json_escape "$lock")\",\"retries\":\"$(json_escape "$retries")\",\"protect\":\"$(json_escape "$protect")\",\"auto_unlock\":$auto_json,\"has_pin\":$has_pin,\"storage\":\"$storage\",\"crypto\":\"$backend\"}"
 		;;
 	debug)
 		# 面板排障用：把关键命令的原始输出回给前端
@@ -177,6 +180,10 @@ case "$action" in
 		uci -q delete simadmin.main.pin_code
 		uci commit simadmin
 		reply ok "$([ "$want" = "1" ] && echo '已开启开机自动解锁（PIN 已加密保存）' || echo '已关闭开机自动解锁（已保存的 PIN 仍在）')" "{\"auto_unlock\":$([ "$want" = "1" ] && echo true || echo false)}"
+		;;
+	reencrypt)
+		out=$("$SECRET_BIN" reencrypt 2>&1)
+		[ $? -eq 0 ] && reply ok "$out" "{}" || reply error "$out"
 		;;
 	clear_pin)
 		uci set simadmin.main.pin_auto_unlock=0
