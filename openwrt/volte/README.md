@@ -107,7 +107,12 @@ uci commit simadmin
 ```
 
 `/etc/init.d/simadmin` 会在 **modem-ready 之后、拉起 simadmin 之前**执行一次解锁，
-所以引擎拿到的已经是解锁好的 SIM，不会出现 `AT+CIMI failed` 导致的 modem 被禁用。
+解锁后还会再跑一次 `modem-ready`：因为 ModemManager 重新初始化 SIM 时会把 modem 打回
+`disabled`，而引擎在 `waiting_for_network` 阶段"不碰硬件、等基带注册"，两边互等就表现为
+开机一直是飞行模式（日志：`Wrong state: modem in disabled state`）。
+
+服务拉起后还有一次性的 `simadmin-modem-nudge`：头两分钟内检查 3 次，`disabled` 就
+`mmcli -m any -e`，`locked` 就重发 PIN，状态正常立即退出——跑完不留后台进程。
 
 注意：`pin_code` 明文保存在 `/etc/config/simadmin`（root 可读），请按需限制设备访问权限。
 

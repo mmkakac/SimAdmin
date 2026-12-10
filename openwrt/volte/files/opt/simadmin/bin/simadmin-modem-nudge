@@ -1,0 +1,53 @@
+#!/bin/sh
+# simadmin-modem-nudge —— 服务刚启动时的一次性补位（不是常驻守护进程）
+#
+# 背景：OpenWrt 上 ModemManager 在 SIM 解锁/重init 后会把 modem 打回 disabled，
+# 而 VoLTE 引擎的 supervisor 在 waiting_for_network 阶段"不碰硬件、等基带注册"，
+# 双方互等的结果就是：服务起来了但一直是飞行模式（mmcli 里 state: disabled）。
+#
+# 本脚本在服务启动后被 init 拉起，只在头两分钟内看几次：
+#   - disabled → mmcli -m any -e 拉起来
+#   - locked   → 若 uci 配了自动解锁，再解一次
+#   - 其它状态 → 立即退出，不再干预
+# 最多 3 次（约 1 分钟）就退出，不留后台进程。
+
+INSTALL_DIR=/opt/simadmin
+
+state_of() {
+	mmcli -m any 2>/dev/null | sed -n 's/.*| *state: *//p' | head -n 1
+}
+
+i=0
+while [ $i -lt 3 ]; do
+	sleep 20
+	i=$((i + 1))
+	state=$(state_of)
+
+	case "$state" in
+		disabled)
+			logger -t simadmin "modem-nudge: modem 仍是 disabled，执行 mmcli -m any -e"
+			mmcli -m any -e >/dev/null 2>&1
+			;;
+		locked)
+			auto=$(uci -q get simadmin.main.pin_auto_unlock 2>/dev/null)
+			pin=$(uci -q get simadmin.main.pin_code 2>/dev/null)
+			if [ "$auto" = "1" ] && [ -n "$pin" ] && [ -x "$INSTALL_DIR/bin/simadmin-pin" ]; then
+				logger -t simadmin "modem-nudge: modem 被锁，重新发送 PIN"
+				"$INSTALL_DIR/bin/simadmin-pin" unlock "$pin" >/dev/null 2>&1
+			else
+				logger -t simadmin "modem-nudge: modem 被锁且未配置自动解锁"
+				exit 0
+			fi
+			;;
+		'')
+			logger -t simadmin "modem-nudge: 未检测到 modem（第 $i 次）"
+			;;
+		*)
+			logger -t simadmin "modem-nudge: modem 状态=$state，结束补位"
+			exit 0
+			;;
+	esac
+done
+
+logger -t simadmin "modem-nudge: 补位结束，当前状态=$(state_of)"
+exit 0
