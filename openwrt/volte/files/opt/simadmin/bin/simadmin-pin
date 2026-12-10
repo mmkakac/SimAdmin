@@ -83,7 +83,10 @@ guard_pin1_only() { # $1=auto 时更严格（用于开机自动解锁）
 
 	case "$lock" in
 		sim-pin2)
-			die "这张卡当前要求 PIN2 校验（lock=sim-pin2）。本工具不操作 PIN2，已中止——继续试会消耗 PIN2 次数。"
+			# 注意：这张卡可能确实在等 PIN2，但 PIN1 的开关/改码走的是独立命令，
+			# 不会消耗 PIN2 次数；唯一会把 PIN 当 PIN2 提交的是 mmcli --pin，
+			# 那条通道在 do_unlock 里被单独避开。所以这里只提示、不拦截。
+			log "提示：卡上 PIN2 处于待校验/已锁死状态（lock=$lock）；PIN1 操作继续，但不走 mmcli --pin"
 			;;
 		sim-puk|ph-sim-puk|ph-fsim-puk)
 			die "PIN1 已被锁死（lock=$lock），只能拿 PUK1 解锁，本工具不再尝试。"
@@ -129,6 +132,28 @@ do_unlock() {
 	guard_pin1_only "$2"
 	sim=$(sim_path)
 	[ -n "$sim" ] || sim=any
+
+	# lock=sim-pin2 时绝不能走 mmcli --pin：模组固件可能把这次 verify 当成
+	# PIN2 校验提交，每失败一次就吃掉一次 PIN2 次数——这正是之前把 PIN2 打光的原因。
+	# 改成只验 PIN1 的 AT+CPIN（拒绝时会明确回 PIN2，不会再消耗）。
+	if [ "$(current_lock)" = "sim-pin2" ]; then
+		log "lock=sim-pin2，跳过 mmcli --pin，改用 AT+CPIN 只验 PIN1"
+		if at_command "AT+CPIN=\"$pin\""; then
+			echo "SIM 已解锁（AT 通道，仅 PIN1）"
+			return 0
+		fi
+		case "$out" in
+			*PIN2*|*"SIM PIN2"*)
+				die "卡片当前确实要求 PIN2 校验，PIN1 无法通过。本工具不操作 PIN2；如需恢复请用 PUK2，或在关闭固定拨号后再试。"
+				;;
+			*"already"*|*"not required"*|*"READY"*)
+				echo "SIM 已是解锁状态"
+				return 0
+				;;
+		esac
+		die "解锁失败：$out"
+	fi
+
 	if out=$(mmcli -i "$sim" --pin="$pin" 2>&1); then
 		echo "SIM 已解锁"
 		return 0
@@ -215,6 +240,19 @@ do_enable_disable() {
 		esac
 	fi
 
+	# lock=sim-pin2 时优先走只针对 PIN1 设施的 AT 通道，避免 MM 把码当 PIN2 提交
+	if [ "$(current_lock)" = "sim-pin2" ]; then
+		if at_command "AT+CLCK=\"SC\",$at_flag,\"$pin\""; then
+			echo "OK（经由 AT 通道${want_word}）"
+			return 0
+		fi
+		if [ "$at_flag" = "1" ] && [ "$(query_pin_protection)" = "on" ]; then
+			echo "PIN 校验已经是开启状态"
+			return 0
+		fi
+		die "${want_word}失败：$out"
+	fi
+
 	if out=$(mmcli -i "$sim" "$flag" --pin="$pin" 2>&1); then
 		echo "OK"
 		return 0
@@ -243,6 +281,14 @@ do_change() {
 	guard_pin1_only
 	sim=$(sim_path)
 	[ -n "$sim" ] || sim=any
+	if [ "$(current_lock)" = "sim-pin2" ]; then
+		if at_command "AT+CPWD=\"SC\",\"$old\",\"$new\""; then
+			echo "PIN 已修改（AT 通道，仅 PIN1）"
+			return 0
+		fi
+		die "修改失败：$out"
+	fi
+
 	if out=$(mmcli -i "$sim" --change-pin="$new" --pin="$old" 2>&1); then
 		echo "PIN 已修改"
 		return 0
