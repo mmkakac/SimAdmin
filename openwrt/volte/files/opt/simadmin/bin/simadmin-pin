@@ -59,6 +59,37 @@ ensure_modem() {
 	return 0
 }
 
+# ---- 安全闸门 ----------------------------------------------------------
+# 只允许对 PIN1(sim-pin) 做解锁/改码/开关；其它锁状态一律不碰。
+# 教训：一旦 modem 报出 sim-pin2 / sim-puk*，继续尝试会消耗 PIN2/PUK 的
+# 剩余次数，把卡彻底锁死（需要 PUK2 甚至换卡）。
+pin1_retries_left() {
+	r=$(mmcli -m any 2>/dev/null | sed -n 's/.*| *unlock retries: *//p' | head -n 1)
+	# 形如 "pin1: 3, puk1: 10, pin2: 3, puk2: 10"
+	printf '%s\n' "$r" | sed -n 's/.*pin1: *\([0-9][0-9]*\).*/\1/p'
+}
+
+guard_pin1_only() {
+	lock=$(current_lock)
+	case "$lock" in
+		sim-pin2)
+			die "当前 SIM 要求 PIN2 校验（lock=sim-pin2）。本工具不操作 PIN2，已中止；请勿在此面板输入 PIN2，多次失败会把卡锁死。"
+			;;
+		sim-puk*|ph-*puk*)
+			die "SIM 已被 PUK 锁定（lock=$lock），必须用 PUK 码解锁，工具不再尝试。"
+			;;
+		'')
+			return 0 ;;
+		sim-pin|none|sim-pin|none)
+			;;
+	esac
+	left=$(pin1_retries_left)
+	if [ -n "$left" ] && [ "$left" -le 2 ] 2>/dev/null; then
+		die "PIN1 剩余尝试次数只剩 $left 次，已中止自动解锁（避免锁死）。请人工核对 PIN 后再手动解锁。"
+	fi
+	return 0
+}
+
 # SIM 操作统一入口：优先用新版 mmcli 的 --pin 语义，失败再退回旧版 --send-pin
 sim_pin_cmd() {
 	sim=$(sim_path) || return 1
@@ -82,6 +113,7 @@ do_unlock() {
 	pin=$1
 	[ -n "$pin" ] || { echo "用法：$PROG unlock <PIN>" >&2; exit 2; }
 	ensure_modem || die "未检测到 modem"
+	guard_pin1_only
 	sim=$(sim_path)
 	[ -n "$sim" ] || sim=any
 	if out=$(mmcli -i "$sim" --pin="$pin" 2>&1); then
@@ -146,6 +178,7 @@ do_enable_disable() {
 	pin=$2
 	[ -n "$pin" ] || { echo "用法：$PROG $action <PIN>" >&2; exit 2; }
 	ensure_modem || die "未检测到 modem"
+	guard_pin1_only
 	sim=$(sim_path)
 	[ -n "$sim" ] || sim=any
 
@@ -194,6 +227,7 @@ do_change() {
 	new=$2
 	[ -n "$old" ] && [ -n "$new" ] || { echo "用法：$PROG change <旧PIN> <新PIN>" >&2; exit 2; }
 	ensure_modem || die "未检测到 modem"
+	guard_pin1_only
 	sim=$(sim_path)
 	[ -n "$sim" ] || sim=any
 	if out=$(mmcli -i "$sim" --change-pin="$new" --pin="$old" 2>&1); then
