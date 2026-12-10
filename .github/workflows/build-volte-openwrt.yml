@@ -61,7 +61,10 @@ jobs:
           mkdir -p "$OUT/files/opt/simadmin" "$OUT/files/etc"
           cp -r openwrt/volte/files/etc/. "$OUT/files/etc/"
           cp -r openwrt/volte/files/opt/simadmin/bin "$OUT/files/opt/simadmin/"
+          cp -r openwrt/volte/files/opt/simadmin/pin-web "$OUT/files/opt/simadmin/"
+          cp -r openwrt/volte/files/www "$OUT/files/"
           chmod 755 "$OUT/files/opt/simadmin/bin/"*
+          chmod 755 "$OUT/files/www/cgi-bin/simadmin-pin"
           cp openwrt/volte/install.sh "$OUT/install.sh"
           cp openwrt/volte/README.md "$OUT/README-OpenWrt.md"
           cp LICENSE "$OUT/LICENSE" 2>/dev/null || true
