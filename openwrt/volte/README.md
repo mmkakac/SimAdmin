@@ -111,6 +111,10 @@ uci commit simadmin
 
 注意：`pin_code` 明文保存在 `/etc/config/simadmin`（root 可读），请按需限制设备访问权限。
 
+面板读不到状态时（提示"未检测到 modem"），点面板右上角「诊断」，
+会直接列出 PATH、mmcli 路径/版本、`mmcli -L` 与 `mmcli -m any` 的原始输出。
+接口只依赖 `mmcli -m any` 的人可读输出，不需要 `-K`（MM 1.20+ 才有）。
+
 ## 长期运行排障（跑几天后 VoLTE 断 / 短信不发）
 
 现象：连续运行 7-8 天后，VoLTE 注册不上、短信转发发不出去，看起来像"没网了"。

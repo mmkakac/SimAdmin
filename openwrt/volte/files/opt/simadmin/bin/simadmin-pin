@@ -40,10 +40,14 @@ modem_path() {
 }
 
 # 取 SIM 对象路径，取不到返回空
+# 注意：不要依赖 `mmcli -K`（key-value 输出是 MM 1.20+ 才有，OpenWrt 上常常没有），
+# 优先从 `mmcli -i any` 的人可读输出里拿 path，拿不到就让调用方回退到 any。
 sim_path() {
 	modem=$(modem_path)
 	[ -n "$modem" ] || return 1
-	mmcli -m "$modem" -K 2>/dev/null | sed -n 's/^modem\.sim\.path *: *//p' | head -n 1
+	path=$(mmcli -i any 2>/dev/null | sed -n 's/.*| *path: *//p' | head -n 1)
+	[ -n "$path" ] || return 1
+	printf '%s\n' "$path"
 }
 
 # 保证 modem 处于 enabled（MM 重启后常常是 disabled，此时 SIM 操作会失败）
@@ -64,13 +68,13 @@ sim_pin_cmd() {
 
 do_status() {
 	ensure_modem || die "未检测到 modem（等待 ModemManager 起来后再试）"
-	sim=$(sim_path)
-	[ -n "$sim" ] || die "未检测到 SIM 卡"
-	echo "modem: ${modem}"
-	echo "sim:   ${sim}"
-	mmcli -m "$(modem_path)" -K 2>/dev/null | grep -E '^modem\.(unlock-required|unlock-retries)' || true
-	sim_lock=$(mmcli -m "$(modem_path)" -K 2>/dev/null | sed -n 's/^modem\.unlock-required *: *//p')
-	echo "lock:  ${sim_lock:-unknown}"
+	echo "modem: $(modem_path 2>/dev/null)"
+	echo "sim:   $(sim_path 2>/dev/null)"
+	# 解析人可读输出，兼容老版本 mmcli
+	lock=$(mmcli -m any 2>/dev/null | sed -n 's/.*| *lock: *//p' | head -n 1)
+	retries=$(mmcli -m any 2>/dev/null | sed -n 's/.*| *unlock retries: *//p' | head -n 1)
+	echo "lock:  ${lock:-unknown}"
+	[ -n "$retries" ] && echo "retries: $retries"
 }
 
 do_unlock() {

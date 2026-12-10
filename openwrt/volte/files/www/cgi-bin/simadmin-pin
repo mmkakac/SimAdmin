@@ -18,7 +18,24 @@ echo "Access-Control-Allow-Origin: *"
 echo "Cache-Control: no-store"
 echo ""
 
+# CGI 由 uhttpd 拉起，PATH 可能不含 mmcli 所在目录，这里显式补齐
+PATH="/usr/sbin:/usr/bin:/sbin:/bin:/opt/simadmin/bin:$PATH"
+export PATH
+
 PIN_BIN=/opt/simadmin/bin/simadmin-pin
+
+# mmcli 位置不固定（/usr/bin 或 /usr/sbin），自己找一下
+find_mmcli() {
+	for candidate in mmcli /usr/bin/mmcli /usr/sbin/mmcli /bin/mmcli /sbin/mmcli; do
+		if command -v "$candidate" >/dev/null 2>&1; then
+			echo "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+MMCLI=$(find_mmcli)
 
 json_escape() {
 	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r\n'
@@ -54,29 +71,47 @@ enabled=$(get_field enabled)
 
 [ -x "$PIN_BIN" ] || reply error "未找到 $PIN_BIN（请重新执行 install.sh）"
 
-# 读取 modem 锁状态，返回 key=value 供面板展示
+# 读取锁状态：解析 `mmcli -m any` 的人可读输出，
+# 不用 `-K`（key-value 输出是 ModemManager 1.20+ 才有，OpenWrt 上常常没有）
 modem_lock() {
-	modem=$(mmcli -L 2>/dev/null | sed -n 's#.*\(/org/freedesktop/ModemManager1/Modem/[0-9][0-9]*\).*#\1#p' | head -n 1)
-	[ -n "$modem" ] || return 1
-	mmcli -m "$modem" -K 2>/dev/null | sed -n 's/^modem\.unlock-required *: *//p' | head -n 1
+	[ -n "$MMCLI" ] || return 1
+	"$MMCLI" -m any 2>/dev/null | sed -n 's/.*| *lock: *//p' | head -n 1
 }
 
 retries_info() {
-	modem=$(mmcli -L 2>/dev/null | sed -n 's#.*\(/org/freedesktop/ModemManager1/Modem/[0-9][0-9]*\).*#\1#p' | head -n 1)
-	[ -n "$modem" ] || return 1
-	mmcli -m "$modem" -K 2>/dev/null | sed -n 's/^modem\.unlock-retries *: *//p' | head -n 1
+	[ -n "$MMCLI" ] || return 1
+	"$MMCLI" -m any 2>/dev/null | sed -n 's/.*| *unlock retries: *//p' | head -n 1
+}
+
+modem_exists() {
+	[ -n "$MMCLI" ] || return 1
+	"$MMCLI" -L 2>/dev/null | grep -q 'Modem/'
 }
 
 case "$action" in
 	status)
-		lock=$(modem_lock)
-		if [ -z "$lock" ]; then
-			reply error "未检测到 modem（ModemManager 可能还没就绪）" '{"lock":"unknown"}'
+		if ! modem_exists; then
+			reply error "未检测到 modem：ModemManager 里没有 Modem 对象（mmcli -L 为空）" '{"lock":"unknown"}'
 		fi
+		lock=$(modem_lock)
+		[ -n "$lock" ] || lock=unknown
 		retries=$(retries_info)
 		auto_unlock=$(uci -q get simadmin.main.pin_auto_unlock 2>/dev/null)
 		[ "$auto_unlock" = "1" ] && auto_json=true || auto_json=false
 		reply ok "Success" "{\"lock\":\"$(json_escape "$lock")\",\"retries\":\"$(json_escape "$retries")\",\"auto_unlock\":$auto_json}"
+		;;
+	debug)
+		# 面板排障用：把关键命令的原始输出回给前端
+		raw=$(
+			echo "PATH=$PATH"
+			echo "MMCLI=${MMCLI:-<not found>}"
+			[ -n "$MMCLI" ] && "$MMCLI" --version 2>&1 | head -n 2
+			echo "--- mmcli -L ---"
+			[ -n "$MMCLI" ] && "$MMCLI" -L 2>&1 | head -n 5
+			echo "--- mmcli -m any (前 20 行) ---"
+			[ -n "$MMCLI" ] && "$MMCLI" -m any 2>&1 | head -n 20
+		)
+		reply ok "诊断信息" "{\"raw\":\"$(json_escape "$raw")\"}"
 		;;
 	unlock)
 		[ -n "$pin" ] || reply error "请填写 PIN 码"

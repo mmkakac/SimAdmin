@@ -34,7 +34,9 @@
   panel.innerHTML =
     '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">' +
     '<strong style="font-size:14px">SIM PIN 码管理</strong>' +
-    '<span data-close style="cursor:pointer;color:#888;font-size:16px">×</span>' +
+    '<span style="display:flex;align-items:center;gap:8px">' +
+    '<span data-diag style="cursor:pointer;color:#1976d2;font-size:12px">诊断</span>' +
+    '<span data-close style="cursor:pointer;color:#888;font-size:16px">×</span></span>' +
     '</div>' +
     '<div data-status style="color:#666;margin-bottom:10px">读取中…</div>' +
     '<input data-pin type="password" inputmode="numeric" placeholder="PIN 码（4-8 位数字）" ' +
@@ -62,6 +64,7 @@
   var autoEl = panel.querySelector('[data-auto]');
 
   function say(text, ok) {
+    msgEl.style.whiteSpace = 'normal';
     msgEl.textContent = text;
     msgEl.style.color = ok === false ? '#c62828' : '#2e7d32';
   }
@@ -126,6 +129,19 @@
 
   panel.querySelector('[data-close]').addEventListener('click', function () {
     panel.style.display = 'none';
+  });
+
+  // 诊断：把 mmcli 的原始输出倒出来，方便判断是 PATH、mmcli 版本还是状态解析问题
+  panel.querySelector('[data-diag]').addEventListener('click', function () {
+    msgEl.style.whiteSpace = 'pre-wrap';
+    msgEl.style.color = '#555';
+    msgEl.textContent = '读取诊断信息…';
+    call('debug').then(function (res) {
+      msgEl.textContent = (res.data && res.data.raw) || res.message || '无输出';
+    }).catch(function (err) {
+      msgEl.textContent = err.message;
+      msgEl.style.color = '#c62828';
+    });
   });
 
   panel.addEventListener('click', function (event) {
