@@ -109,6 +109,29 @@ export default function NotificationRulesTab({
   const titleInputRefs = useRef<Record<string, HTMLTextAreaElement | HTMLInputElement | null>>({})
   const bodyTextareaRefs = useRef<Record<string, HTMLTextAreaElement | HTMLInputElement | null>>({})
   const customBodyTextareaRefs = useRef<Record<string, HTMLTextAreaElement | HTMLInputElement | null>>({})
+  const [keywordDrafts, setKeywordDrafts] = useState<Record<string, string>>({})
+  const ruleKeywords = (rule: NotificationRule): string[] => {
+    const values = (rule.matcher.values ?? []).map((item) => item.trim()).filter(Boolean)
+    if (values.length > 0) return values
+    const single = rule.matcher.value.trim()
+    return single ? [single] : []
+  }
+  const applyKeywords = (rule: NotificationRule, keywords: string[]) => {
+    const cleaned = keywords.map((item) => item.trim()).filter(Boolean)
+    onPatchRule(rule.id, {
+      matcher: { ...rule.matcher, values: cleaned, value: cleaned[0] ?? '' },
+    })
+  }
+  const commitKeywordDraft = (rule: NotificationRule) => {
+    const draft = keywordDrafts[rule.id] ?? ''
+    if (!draft.trim()) return
+    const incoming = draft
+      .split(/[,，;；\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+    applyKeywords(rule, [...ruleKeywords(rule), ...incoming])
+    setKeywordDrafts((prev) => ({ ...prev, [rule.id]: '' }))
+  }
   const [showExamples, setShowExamples] = useState<Record<string, boolean>>({})
   const knownRuleIds = useRef(new Set(config.rules.map((rule) => rule.id)))
   const [expandedRuleIds, setExpandedRuleIds] = useState<Set<string>>(() => {
@@ -420,12 +443,39 @@ export default function NotificationRulesTab({
                           >
                             {MATCHER_OPERATORS.map((operator) => <MenuItem key={operator.value} value={operator.value} sx={{ fontSize: '14px' }}>{operator.label}</MenuItem>)}
                           </TextField>
-                          <TextField
-                            label="匹配内容"
-                            value={rule.matcher.value}
-                            disabled={rule.matcher.operator === 'always'}
-                            onChange={(event: ChangeEvent<HTMLInputElement>) => onPatchRule(rule.id, { matcher: { ...rule.matcher, value: event.target.value } })}
-                          />
+                          <Box>
+                            <Typography variant="caption" color="text.secondary">
+                              匹配内容（可添加多个关键词，任一命中即匹配）
+                            </Typography>
+                            <Box display="flex" flexWrap="wrap" alignItems="center" gap={1} mt={0.75}>
+                              {ruleKeywords(rule).map((keyword, index) => (
+                                <Chip
+                                  key={`${keyword}-${index}`}
+                                  label={keyword}
+                                  size="small"
+                                  onDelete={rule.matcher.operator === 'always' ? undefined : () => {
+                                    const next = ruleKeywords(rule).filter((_, i) => i !== index)
+                                    applyKeywords(rule, next)
+                                  }}
+                                />
+                              ))}
+                              <TextField
+                                size="small"
+                                placeholder={rule.matcher.operator === 'always' ? '匹配方式为“始终匹配”时无需填写' : '输入关键词后回车，可用逗号一次填多个'}
+                                value={keywordDrafts[rule.id] ?? ''}
+                                disabled={rule.matcher.operator === 'always'}
+                                sx={{ minWidth: 220, flexGrow: 1 }}
+                                onChange={(event: ChangeEvent<HTMLInputElement>) => setKeywordDrafts((prev) => ({ ...prev, [rule.id]: event.target.value }))}
+                                onBlur={() => commitKeywordDraft(rule)}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+                                    event.preventDefault()
+                                    commitKeywordDraft(rule)
+                                  }
+                                }}
+                              />
+                            </Box>
+                          </Box>
                         </>
                       )}
                     </Box>

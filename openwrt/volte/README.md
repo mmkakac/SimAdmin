@@ -86,6 +86,31 @@ VoLTE 引擎启用时会临时「接管」这个数据 profile 再交还；`auto
    SIP 收发计数、最近错误
 4. 短信页会显示 `volte_ims` 传输徽标，VoLTE 承载优先、蜂窝短信热备
 
+## SIM PIN 管理 / 开机自动解锁
+
+VoLTE 版二进制不带 PIN 管理接口，这里在 OpenWrt 侧用 `mmcli` 补了 `simadmin-pin`：
+
+```sh
+simadmin-pin status                 # 锁卡状态 + 剩余重试次数
+simadmin-pin unlock 1234            # 用 PIN1 解锁
+simadmin-pin enable 1234            # 开启 PIN1 校验
+simadmin-pin disable 1234           # 关闭 PIN1 校验
+simadmin-pin change 1234 5678       # 修改 PIN1
+```
+
+开机自动解锁（推荐，能顺带解决「开机像飞行模式」）：
+
+```sh
+uci set simadmin.main.pin_auto_unlock='1'
+uci set simadmin.main.pin_code='1234'
+uci commit simadmin
+```
+
+`/etc/init.d/simadmin` 会在 **modem-ready 之后、拉起 simadmin 之前**执行一次解锁，
+所以引擎拿到的已经是解锁好的 SIM，不会出现 `AT+CIMI failed` 导致的 modem 被禁用。
+
+注意：`pin_code` 明文保存在 `/etc/config/simadmin`（root 可读），请按需限制设备访问权限。
+
 ## 已知限制
 
 - `secondary-qmi-init`（DATA6 / RPMSG 双 QMI 通道）依赖 systemd unit，OpenWrt 上不安装。

@@ -68,6 +68,8 @@ import type {
   SetApnRequest,
   SignalStrengthResponse,
   SimInfo,
+  SimPinAutoRequest,
+  SimPinStatus,
   UpdateSimCacheRequest,
   SmsMessage,
   SmsSendResponse,
@@ -559,6 +561,41 @@ export class SimAdminCurrentAPI {
       method: 'POST',
       body: JSON.stringify({}),
       timeoutMs: 8000,
+    })
+  }
+
+  async getSimPinStatus() {
+    return this.request<ApiResponse<SimPinStatus>>('/sim/pin')
+  }
+
+  async unlockSimPin(pin: string) {
+    return this.request<ApiResponse<Record<string, never>>>('/sim/pin/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
+      timeoutMs: 20000,
+    })
+  }
+
+  async setSimPinEnabled(pin: string, enabled: boolean) {
+    return this.request<ApiResponse<{ enabled: boolean }>>('/sim/pin/enable', {
+      method: 'POST',
+      body: JSON.stringify({ pin, enabled }),
+      timeoutMs: 20000,
+    })
+  }
+
+  async changeSimPin(oldPin: string, newPin: string) {
+    return this.request<ApiResponse<Record<string, never>>>('/sim/pin/change', {
+      method: 'POST',
+      body: JSON.stringify({ old_pin: oldPin, new_pin: newPin }),
+      timeoutMs: 20000,
+    })
+  }
+
+  async setSimPinAuto(data: SimPinAutoRequest) {
+    return this.request<ApiResponse<{ auto_unlock: boolean }>>('/sim/pin/auto', {
+      method: 'POST',
+      body: JSON.stringify(data),
     })
   }
 

@@ -21,6 +21,8 @@ import {
   DialogContentText,
   DialogActions,
   Paper,
+  Switch,
+  FormControlLabel,
 } from '@mui/material'
 import Grid from '@mui/material/Grid'
 import {
@@ -41,7 +43,7 @@ import {
 import { useSearchParams } from 'react-router-dom'
 import { useSimAdminApi } from '../contexts/ApiContext'
 import { useLocalSensitiveToggle } from '../contexts/SensitiveInfoContext'
-import type { SimInfo, WorkMode } from '../api/types'
+import type { SimInfo, SimPinStatus, WorkMode } from '../api/types'
 import ErrorSnackbar from '../components/ErrorSnackbar'
 import EsimManagerPage from './EsimManager'
 import { useWorkMode } from '../contexts/WorkModeContext'
@@ -181,6 +183,12 @@ function SimBasicInfo({ readOnly = false }: { readOnly?: boolean }) {
   const [savingPhone, setSavingPhone] = useState(false)
   const [savingSmsc, setSavingSmsc] = useState(false)
   const [detailsRefreshing, setDetailsRefreshing] = useState(false)
+  const [pinStatus, setPinStatus] = useState<SimPinStatus | null>(null)
+  const [pinInput, setPinInput] = useState('')
+  const [newPinInput, setNewPinInput] = useState('')
+  const [showPinText, setShowPinText] = useState(false)
+  const [pinBusy, setPinBusy] = useState(false)
+  const [autoUnlock, setAutoUnlock] = useState(false)
   const autoDetailsRefreshIccidRef = useRef<string | null>(null)
 
   const isPhoneEmpty = !simInfo?.phone_numbers?.length
@@ -227,6 +235,95 @@ function SimBasicInfo({ readOnly = false }: { readOnly?: boolean }) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       if (showLoading) setLoading(false)
+    }
+  }
+
+  const loadPinStatus = async () => {
+    try {
+      const res = await api.getSimPinStatus()
+      if (res.data) {
+        setPinStatus(res.data)
+        setAutoUnlock(res.data.auto_unlock)
+      }
+    } catch {
+      // 读不到状态时保持上一次展示，不打断页面
+    }
+  }
+
+  useEffect(() => {
+    if (simInfo?.present) void loadPinStatus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [simInfo?.present, simInfo?.iccid])
+
+  const validPin = (value: string) => /^\d{4,8}$/.test(value.trim())
+
+  const handleUnlockPin = async () => {
+    if (!validPin(pinInput)) {
+      showMsg('PIN 码必须是 4-8 位数字', 'error')
+      return
+    }
+    setPinBusy(true)
+    try {
+      await api.unlockSimPin(pinInput.trim())
+      showMsg('SIM 卡已解锁', 'success')
+      await loadPinStatus()
+      await loadData(false)
+    } catch (err) {
+      showMsg(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setPinBusy(false)
+    }
+  }
+
+  const handleTogglePin = async (enabled: boolean) => {
+    if (!validPin(pinInput)) {
+      showMsg('请输入当前 PIN 码（4-8 位数字）', 'error')
+      return
+    }
+    setPinBusy(true)
+    try {
+      await api.setSimPinEnabled(pinInput.trim(), enabled)
+      showMsg(enabled ? 'PIN 码校验已开启' : 'PIN 码校验已关闭', 'success')
+      await loadPinStatus()
+    } catch (err) {
+      showMsg(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setPinBusy(false)
+    }
+  }
+
+  const handleChangePin = async () => {
+    if (!validPin(pinInput) || !validPin(newPinInput)) {
+      showMsg('PIN 码必须是 4-8 位数字', 'error')
+      return
+    }
+    setPinBusy(true)
+    try {
+      await api.changeSimPin(pinInput.trim(), newPinInput.trim())
+      showMsg('PIN 码已修改', 'success')
+      setNewPinInput('')
+      await loadPinStatus()
+    } catch (err) {
+      showMsg(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setPinBusy(false)
+    }
+  }
+
+  const handleToggleAutoUnlock = async (next: boolean) => {
+    if (next && !validPin(pinInput)) {
+      showMsg('开启自动解锁需要先填写 PIN 码', 'error')
+      return
+    }
+    setPinBusy(true)
+    try {
+      await api.setSimPinAuto({ auto_unlock: next, pin: pinInput.trim() })
+      setAutoUnlock(next)
+      showMsg(next ? '已开启开机自动解锁' : '已关闭开机自动解锁', 'success')
+    } catch (err) {
+      showMsg(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setPinBusy(false)
     }
   }
 
@@ -514,6 +611,64 @@ function SimBasicInfo({ readOnly = false }: { readOnly?: boolean }) {
                     />
                   </Grid>
                 </Grid>
+              </CardContent>
+            </Card>
+
+            {/* Card: SIM PIN 码管理 */}
+            <Card>
+              <CardHeader
+                avatar={<LockIcon color="primary" />}
+                title="SIM PIN 码管理"
+                subheader={pinStatus ? `当前锁状态：${formatLockStatus(pinStatus.lock_status)}` : '读取中…'}
+                titleTypographyProps={{ variant: 'subtitle1', fontWeight: 600 }}
+              />
+              <CardContent sx={{ pt: 0 }}>
+                <Box display="flex" flexWrap="wrap" gap={2} alignItems="center">
+                  <TextField
+                    size="small"
+                    label="PIN 码"
+                    type={showPinText ? 'text' : 'password'}
+                    value={pinInput}
+                    onChange={(event) => setPinInput(event.target.value.replace(/\D/g, '').slice(0, 8))}
+                    sx={{ width: 160 }}
+                  />
+                  <Tooltip title={showPinText ? '隐藏 PIN' : '显示 PIN'}>
+                    <IconButton size="small" onClick={() => setShowPinText((prev) => !prev)}>
+                      {showPinText ? <VisibilityOff fontSize="small" /> : <Visibility fontSize="small" />}
+                    </IconButton>
+                  </Tooltip>
+                  <Button variant="contained" size="small" disabled={readOnly || pinBusy} onClick={handleUnlockPin}>解锁 SIM</Button>
+                  <Button variant="outlined" size="small" disabled={readOnly || pinBusy} onClick={() => handleTogglePin(true)}>开启 PIN 校验</Button>
+                  <Button variant="outlined" size="small" color="warning" disabled={readOnly || pinBusy} onClick={() => handleTogglePin(false)}>关闭 PIN 校验</Button>
+                </Box>
+
+                <Box display="flex" flexWrap="wrap" gap={2} alignItems="center" mt={2}>
+                  <TextField
+                    size="small"
+                    label="新 PIN 码"
+                    type={showPinText ? 'text' : 'password'}
+                    value={newPinInput}
+                    onChange={(event) => setNewPinInput(event.target.value.replace(/\D/g, '').slice(0, 8))}
+                    sx={{ width: 160 }}
+                  />
+                  <Button variant="outlined" size="small" disabled={readOnly || pinBusy} onClick={handleChangePin}>修改 PIN</Button>
+                </Box>
+
+                <Box mt={1.5}>
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={autoUnlock}
+                        disabled={readOnly || pinBusy}
+                        onChange={(event) => void handleToggleAutoUnlock(event.target.checked)}
+                      />
+                    }
+                    label="开机自动解锁（使用上方 PIN 码）"
+                  />
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    PIN 码保存在本机配置文件中；自动解锁会在服务启动后等 modem 就绪时执行一次。
+                  </Typography>
+                </Box>
               </CardContent>
             </Card>
           </Box>

@@ -31,12 +31,14 @@ use crate::{
         get_call_settings, get_cell_location, get_cells_data, get_cellular_data_path_health,
         get_data_connection_status, get_device_info_data, get_is_roaming_mm,
         get_network_info_data, get_operators_list,
-        get_radio_mode, get_signal_strength, get_sim_info_data_with_cache, hangup_all_calls,
+        get_radio_mode, get_signal_strength, get_sim_info_data_with_cache, get_sim_pin_status,
+        hangup_all_calls,
         hangup_call, list_apn_contexts, list_current_calls, make_call, nm_set_autoconnect_pub,
         power_cycle_sim_for_profile_switch, refresh_sim_details_background, register_operator_auto,
         register_operator_manual, restart_baseband, scan_operators, send_sms, set_airplane_mode,
         set_apn_on_bearer, set_band_lock, set_call_waiting, set_data_connection_with_apn,
-        set_radio_mode, sim_details_cache_missing, start_cell_monitoring, stop_cell_monitoring,
+        set_radio_mode, set_sim_pin_enabled, sim_details_cache_missing, send_sim_pin,
+        start_cell_monitoring, stop_cell_monitoring,
     },
     state::AppState,
     system_event::{
@@ -1902,6 +1904,126 @@ pub async fn get_sim_info(
                 "Failed: {}",
                 e
             ))),
+        ),
+    }
+}
+
+/// GET /api/sim/pin —— 查询锁卡状态与剩余重试次数
+pub async fn get_sim_pin_status_handler(State(app): State<AppState>) -> impl IntoResponse {
+    match get_sim_pin_status(&app.dbus_conn).await {
+        Ok(mut status) => {
+            status.auto_unlock = app.config_manager.get_config().sim_pin.auto_unlock;
+            (
+                StatusCode::OK,
+                Json(ApiResponse::success_with_message("Success", status)),
+            )
+        }
+        Err(err) => (
+            StatusCode::OK,
+            Json(ApiResponse::<SimPinStatus>::error(format!("Failed: {err}"))),
+        ),
+    }
+}
+
+/// POST /api/sim/pin/unlock —— 用 PIN1 解锁 SIM
+pub async fn unlock_sim_pin_handler(
+    State(app): State<AppState>,
+    Json(payload): Json<SimPinRequest>,
+) -> impl IntoResponse {
+    match send_sim_pin(&app.dbus_conn, &payload.pin).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(ApiResponse::success_with_message("SIM 卡已解锁", json!({}))),
+        ),
+        Err(err) => (
+            StatusCode::OK,
+            Json(ApiResponse::<serde_json::Value>::error(err)),
+        ),
+    }
+}
+
+/// POST /api/sim/pin/enable —— 启用/关闭 PIN1 校验
+pub async fn set_sim_pin_enabled_handler(
+    State(app): State<AppState>,
+    Json(payload): Json<SimPinEnableRequest>,
+) -> impl IntoResponse {
+    match set_sim_pin_enabled(&app.dbus_conn, &payload.pin, payload.enabled).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(ApiResponse::success_with_message(
+                if payload.enabled {
+                    "PIN 码校验已开启"
+                } else {
+                    "PIN 码校验已关闭"
+                },
+                json!({ "enabled": payload.enabled }),
+            )),
+        ),
+        Err(err) => (
+            StatusCode::OK,
+            Json(ApiResponse::<serde_json::Value>::error(err)),
+        ),
+    }
+}
+
+/// POST /api/sim/pin/change —— 修改 PIN1
+pub async fn change_sim_pin_handler(
+    State(app): State<AppState>,
+    Json(payload): Json<SimPinChangeRequest>,
+) -> impl IntoResponse {
+    match modem_manager::change_sim_pin(&app.dbus_conn, &payload.old_pin, &payload.new_pin).await {
+        Ok(()) => {
+            // 如果开启了自动解锁，同步更新保存的 PIN，避免下次开机用旧码解锁失败
+            let config = app.config_manager.get_config();
+            if config.sim_pin.auto_unlock {
+                let mut sim_pin = config.sim_pin.clone();
+                sim_pin.pin = payload.new_pin.trim().to_string();
+                let _ = app.config_manager.set_sim_pin_config(sim_pin);
+            }
+            (
+                StatusCode::OK,
+                Json(ApiResponse::success_with_message("PIN 码已修改", json!({}))),
+            )
+        }
+        Err(err) => (
+            StatusCode::OK,
+            Json(ApiResponse::<serde_json::Value>::error(err)),
+        ),
+    }
+}
+
+/// POST /api/sim/pin/auto —— 保存开机自动解锁设置
+pub async fn set_sim_pin_auto_handler(
+    State(app): State<AppState>,
+    Json(payload): Json<SimPinAutoRequest>,
+) -> impl IntoResponse {
+    let pin = payload.pin.trim().to_string();
+    if payload.auto_unlock {
+        if let Err(err) = modem_manager::validate_pin_format_public(&pin) {
+            return (
+                StatusCode::OK,
+                Json(ApiResponse::<serde_json::Value>::error(err)),
+            );
+        }
+    }
+    let mut sim_pin = app.config_manager.get_config().sim_pin.clone();
+    sim_pin.auto_unlock = payload.auto_unlock;
+    if !pin.is_empty() {
+        sim_pin.pin = pin;
+    } else if !payload.auto_unlock {
+        sim_pin.pin = String::new();
+    }
+    match app.config_manager.set_sim_pin_config(sim_pin.clone()) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(ApiResponse::success_with_message(
+                "自动解锁设置已保存",
+                json!({ "auto_unlock": sim_pin.auto_unlock }),
+            )),
+        ),
+        Err(err) => (
+            StatusCode::OK,
+            Json(ApiResponse::<serde_json::Value>::error(format!("保存失败: {err}"))),
         ),
     }
 }

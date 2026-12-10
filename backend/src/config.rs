@@ -348,8 +348,28 @@ pub struct RuleMatcher {
     pub field: String,
     #[serde(default = "default_matcher_operator")]
     pub operator: MatcherOperator,
+    /// 单值匹配内容（向后兼容，保留老配置）
     #[serde(default)]
     pub value: String,
+    /// 多关键词匹配内容；非空时优先，任一关键词命中即匹配
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+impl RuleMatcher {
+    /// 实际参与匹配的关键词（去空白、去空串）
+    pub fn keywords(&self) -> Vec<String> {
+        let source: Vec<String> = if self.values.iter().any(|item| !item.trim().is_empty()) {
+            self.values.clone()
+        } else {
+            vec![self.value.clone()]
+        };
+        source
+            .into_iter()
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect()
+    }
 }
 
 impl Default for RuleMatcher {
@@ -358,6 +378,7 @@ impl Default for RuleMatcher {
             field: "summary".to_string(),
             operator: MatcherOperator::Always,
             value: String::new(),
+            values: Vec::new(),
         }
     }
 }
@@ -1751,6 +1772,25 @@ impl Default for ApnConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimPinConfig {
+    /// 开机后自动发送 PIN 解锁 SIM 卡
+    #[serde(default)]
+    pub auto_unlock: bool,
+    /// 用于自动解锁的 PIN1（仅当 auto_unlock 为 true 时使用）
+    #[serde(default)]
+    pub pin: String,
+}
+
+impl Default for SimPinConfig {
+    fn default() -> Self {
+        Self {
+            auto_unlock: false,
+            pin: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EsimConfig {
     #[serde(default = "default_lpac_path")]
     pub lpac_path: String,
@@ -1794,6 +1834,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub esim: EsimConfig,
     #[serde(default)]
+    pub sim_pin: SimPinConfig,
+    #[serde(default)]
     pub automation: AutomationConfig,
     #[serde(default)]
     pub backup: BackupConfig,
@@ -1813,6 +1855,7 @@ impl Default for AppConfig {
             apn: ApnConfig::default(),
             work_mode: WorkMode::default(),
             esim: EsimConfig::default(),
+            sim_pin: SimPinConfig::default(),
             automation: AutomationConfig::default(),
             backup: BackupConfig::default(),
         }
@@ -2149,6 +2192,14 @@ impl ConfigManager {
         {
             let mut c = self.config.write().unwrap();
             c.roaming_allowed = allowed;
+        }
+        self.save()
+    }
+
+    pub fn set_sim_pin_config(&self, sim_pin: SimPinConfig) -> Result<(), String> {
+        {
+            let mut c = self.config.write().unwrap();
+            c.sim_pin = sim_pin;
         }
         self.save()
     }

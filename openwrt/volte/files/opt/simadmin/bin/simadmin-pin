@@ -1,0 +1,175 @@
+#!/bin/sh
+# simadmin-pin —— 通过 ModemManager(mmcli) 管理 SIM PIN，并支持开机自动解锁
+#
+# 为什么需要它：上游 VoLTE 版是闭源预编译二进制（不含 PIN 管理接口），
+# 所以在 OpenWrt 侧用 mmcli 补一套 PIN 能力，刷机后仍可直接用。
+#
+# 用法：
+#   simadmin-pin status                 查看锁卡状态与剩余重试次数
+#   simadmin-pin unlock <PIN>           用 PIN1 解锁
+#   simadmin-pin enable <PIN>           开启 PIN1 校验
+#   simadmin-pin disable <PIN>          关闭 PIN1 校验
+#   simadmin-pin change <旧PIN> <新PIN>  修改 PIN1
+#   simadmin-pin boot                   按 uci 配置执行开机自动解锁（init 脚本调用）
+#
+# uci 配置（/etc/config/simadmin，section main）：
+#   option pin_auto_unlock '1'    开机自动解锁（0/1，默认 0）
+#   option pin_code '1234'        自动解锁使用的 PIN1
+#
+# 退出码：0 成功；1 失败；2 参数错误；3 未检测到 SIM / modem
+
+PROG=simadmin-pin
+
+log() {
+	logger -t "$PROG" "$*"
+}
+
+die() {
+	echo "$*" >&2
+	log "$*"
+	exit 1
+}
+
+# 从 uci 读取某个 option，支持 config_load 之外的直读
+uci_get() {
+	uci -q get "simadmin.main.$1" 2>/dev/null || echo "$2"
+}
+
+modem_path() {
+	mmcli -L 2>/dev/null | sed -n 's#.*\(/org/freedesktop/ModemManager1/Modem/[0-9][0-9]*\).*#\1#p' | head -n 1
+}
+
+# 取 SIM 对象路径，取不到返回空
+sim_path() {
+	modem=$(modem_path)
+	[ -n "$modem" ] || return 1
+	mmcli -m "$modem" -K 2>/dev/null | sed -n 's/^modem\.sim\.path *: *//p' | head -n 1
+}
+
+# 保证 modem 处于 enabled（MM 重启后常常是 disabled，此时 SIM 操作会失败）
+ensure_modem() {
+	modem=$(modem_path)
+	[ -n "$modem" ] || return 1
+	state=$(mmcli -m "$modem" 2>/dev/null | sed -n 's/.*| *state: *//p' | head -1)
+	[ "$state" = "disabled" ] && mmcli -m "$modem" -e >/dev/null 2>&1
+	return 0
+}
+
+# SIM 操作统一入口：优先用新版 mmcli 的 --pin 语义，失败再退回旧版 --send-pin
+sim_pin_cmd() {
+	sim=$(sim_path) || return 1
+	[ -n "$sim" ] || return 1
+	"$@"
+}
+
+do_status() {
+	ensure_modem || die "未检测到 modem（等待 ModemManager 起来后再试）"
+	sim=$(sim_path)
+	[ -n "$sim" ] || die "未检测到 SIM 卡"
+	echo "modem: ${modem}"
+	echo "sim:   ${sim}"
+	mmcli -m "$(modem_path)" -K 2>/dev/null | grep -E '^modem\.(unlock-required|unlock-retries)' || true
+	sim_lock=$(mmcli -m "$(modem_path)" -K 2>/dev/null | sed -n 's/^modem\.unlock-required *: *//p')
+	echo "lock:  ${sim_lock:-unknown}"
+}
+
+do_unlock() {
+	pin=$1
+	[ -n "$pin" ] || { echo "用法：$PROG unlock <PIN>" >&2; exit 2; }
+	ensure_modem || die "未检测到 modem"
+	sim=$(sim_path)
+	[ -n "$sim" ] || sim=any
+	if out=$(mmcli -i "$sim" --pin="$pin" 2>&1); then
+		echo "SIM 已解锁"
+		return 0
+	fi
+	if out=$(mmcli -i "$sim" --send-pin="$pin" 2>&1); then
+		echo "SIM 已解锁"
+		return 0
+	fi
+	# 已经是解锁状态会报错，这种情况视为成功
+	case "$out" in
+		*"already"*|*"not required"*|*"No action"*)
+			echo "SIM 已是解锁状态"
+			return 0
+			;;
+	esac
+	die "解锁失败：$out"
+}
+
+do_enable_disable() {
+	action=$1
+	pin=$2
+	[ -n "$pin" ] || { echo "用法：$PROG $action <PIN>" >&2; exit 2; }
+	ensure_modem || die "未检测到 modem"
+	sim=$(sim_path)
+	[ -n "$sim" ] || sim=any
+	if [ "$action" = "enable" ]; then
+		flag=--enable-pin
+	else
+		flag=--disable-pin
+	fi
+	if out=$(mmcli -i "$sim" "$flag" --pin="$pin" 2>&1); then
+		echo "OK"
+		return 0
+	fi
+	die "$action 失败：$out"
+}
+
+do_change() {
+	old=$1
+	new=$2
+	[ -n "$old" ] && [ -n "$new" ] || { echo "用法：$PROG change <旧PIN> <新PIN>" >&2; exit 2; }
+	ensure_modem || die "未检测到 modem"
+	sim=$(sim_path)
+	[ -n "$sim" ] || sim=any
+	if out=$(mmcli -i "$sim" --change-pin="$new" --pin="$old" 2>&1); then
+		echo "PIN 已修改"
+		return 0
+	fi
+	die "修改失败：$out"
+}
+
+# 开机自动解锁：只有 uci 里 pin_auto_unlock=1 且 pin_code 非空才执行
+do_boot() {
+	auto=$(uci_get pin_auto_unlock 0)
+	[ "$auto" = "1" ] || [ "$auto" = "true" ] || [ "$auto" = "yes" ] || exit 0
+	pin=$(uci_get pin_code "")
+	[ -n "$pin" ] || { log "pin_auto_unlock 已开启但 pin_code 为空，跳过"; exit 0; }
+
+	# 等 modem / SIM 就绪，最多约 60 秒
+	i=0
+	while [ $i -lt 20 ]; do
+		ensure_modem >/dev/null 2>&1
+		if [ -n "$(sim_path 2>/dev/null)" ]; then
+			break
+		fi
+		i=$((i + 1))
+		sleep 3
+	done
+
+	if [ -z "$(sim_path 2>/dev/null)" ]; then
+		log "开机自动解锁跳过：未检测到 SIM"
+		exit 3
+	fi
+
+	if do_unlock "$pin" >/dev/null 2>&1; then
+		log "开机自动解锁成功"
+		exit 0
+	fi
+	log "开机自动解锁失败（PIN 是否正确 / 是否已被 PUK 锁定）"
+	exit 1
+}
+
+cmd=$1
+[ -n "$cmd" ] || cmd=status
+shift 2>/dev/null || true
+
+case "$cmd" in
+	status) do_status ;;
+	unlock) do_unlock "$@" ;;
+	enable|disable) do_enable_disable "$cmd" "$@" ;;
+	change) do_change "$@" ;;
+	boot) do_boot ;;
+	*) echo "用法：$PROG {status|unlock|enable|disable|change|boot}" >&2; exit 2 ;;
+esac

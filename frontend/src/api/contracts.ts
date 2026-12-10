@@ -808,7 +808,26 @@ export interface NotificationChannelInstance {
 export interface RuleMatcher {
   field: string
   operator: MatcherOperator
+  /** 单关键词（向后兼容） */
   value: string
+  /** 多关键词：非空时优先，任一命中即匹配 */
+  values?: string[]
+}
+
+export interface SimPinStatus {
+  present: boolean
+  lock_status: string
+  pin_required: boolean
+  pin1_retries?: number
+  puk1_retries?: number
+  pin2_retries?: number
+  puk2_retries?: number
+  auto_unlock: boolean
+}
+
+export interface SimPinAutoRequest {
+  auto_unlock: boolean
+  pin?: string
 }
 
 export interface QuietHoursSchedule {

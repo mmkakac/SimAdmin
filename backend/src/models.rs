@@ -874,3 +874,44 @@ pub struct UpdateSimCacheRequest {
     pub phone_number: Option<String>,
     pub sms_center: Option<String>,
 }
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SimPinStatus {
+    /// SIM 是否在位
+    pub present: bool,
+    /// 锁卡状态：none / sim-pin / sim-pin2 / sim-puk / sim-puk2 / ph-sim-pin / unknown
+    pub lock_status: String,
+    /// 是否需要 PIN 才能使用
+    pub pin_required: bool,
+    /// PIN1 是否启用（SimUnlockRequired 之外，MM 不直接暴露；用 PIN 请求结果推断为 None 时不显示）
+    pub pin1_retries: Option<u32>,
+    pub puk1_retries: Option<u32>,
+    pub pin2_retries: Option<u32>,
+    pub puk2_retries: Option<u32>,
+    /// 是否配置了开机自动解锁
+    pub auto_unlock: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SimPinRequest {
+    pub pin: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SimPinEnableRequest {
+    pub pin: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SimPinChangeRequest {
+    pub old_pin: String,
+    pub new_pin: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SimPinAutoRequest {
+    pub auto_unlock: bool,
+    #[serde(default)]
+    pub pin: String,
+}

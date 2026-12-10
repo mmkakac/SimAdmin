@@ -465,6 +465,21 @@ async fn main() -> Result<()> {
         });
     }
 
+    // 开机自动解锁 SIM PIN：等 modem 起来后尝试一次（配置里开启 auto_unlock 才生效）
+    {
+        let conn_clone = Arc::clone(&dbus_conn);
+        let cfg = Arc::clone(&config_manager);
+        tokio::spawn(async move {
+            for attempt in 1..=6 {
+                tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                if modem_manager::try_auto_unlock_sim_pin(conn_clone.as_ref(), cfg.as_ref()).await {
+                    break;
+                }
+                tracing::debug!(attempt, "SIM PIN auto-unlock not needed yet");
+            }
+        });
+    }
+
     // 启动数据连接 Watchdog（每 15 秒检查一次）
     {
         let conn_clone = Arc::clone(&dbus_conn);
@@ -552,6 +567,27 @@ async fn main() -> Result<()> {
         .route(
             "/api/sim/cache",
             post(update_sim_cache_handler).options(options_handler),
+        )
+        // ========== SIM PIN 管理接口 ==========
+        .route(
+            "/api/sim/pin",
+            get(get_sim_pin_status_handler).options(options_handler),
+        )
+        .route(
+            "/api/sim/pin/unlock",
+            post(unlock_sim_pin_handler).options(options_handler),
+        )
+        .route(
+            "/api/sim/pin/enable",
+            post(set_sim_pin_enabled_handler).options(options_handler),
+        )
+        .route(
+            "/api/sim/pin/change",
+            post(change_sim_pin_handler).options(options_handler),
+        )
+        .route(
+            "/api/sim/pin/auto",
+            post(set_sim_pin_auto_handler).options(options_handler),
         )
         // ========== 网络接口 ==========
         .route(

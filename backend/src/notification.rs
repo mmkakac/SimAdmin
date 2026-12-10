@@ -2177,25 +2177,21 @@ fn rule_matches(rule: &NotificationRule, event: &NotificationEvent<'_>) -> bool 
     }
 
     let value = event.field_value(rule.matcher.field.as_str());
-    let expected = rule.matcher.value.trim();
-    match rule.matcher.operator {
-        MatcherOperator::Always => true,
-        MatcherOperator::Contains => {
-            expected.is_empty() || value.to_lowercase().contains(&expected.to_lowercase())
-        }
-        MatcherOperator::NotContains => {
-            expected.is_empty() || !value.to_lowercase().contains(&expected.to_lowercase())
-        }
-        MatcherOperator::Equals => value.trim() == expected,
-        MatcherOperator::Regex => {
-            if expected.is_empty() {
-                true
-            } else {
-                regex_automata::meta::Regex::new(expected)
-                    .map(|regex| regex.is_match(value.as_bytes()))
-                    .unwrap_or(false)
-            }
-        }
+    let keywords = rule.matcher.keywords();
+    simadmin_sms_core::evaluate_rule_matcher_multi(
+        &value,
+        to_sms_core_operator(rule.matcher.operator),
+        &keywords,
+    )
+}
+
+fn to_sms_core_operator(operator: MatcherOperator) -> simadmin_sms_core::MatcherOperator {
+    match operator {
+        MatcherOperator::Always => simadmin_sms_core::MatcherOperator::Always,
+        MatcherOperator::Contains => simadmin_sms_core::MatcherOperator::Contains,
+        MatcherOperator::NotContains => simadmin_sms_core::MatcherOperator::NotContains,
+        MatcherOperator::Equals => simadmin_sms_core::MatcherOperator::Equals,
+        MatcherOperator::Regex => simadmin_sms_core::MatcherOperator::Regex,
     }
 }
 

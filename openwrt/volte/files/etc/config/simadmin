@@ -15,3 +15,9 @@ config main 'main'
 	# 开机延时启动（秒）。开机首次启动时先等这么久再拉起服务，
 	# 让 ModemManager / 基带先完成驻网；手动 start/restart 立即生效。0 = 不延时。
 	option boot_delay '180'
+# SIM PIN 开机自动解锁（需配合 pin_code 使用）。
+# 打开后 init 脚本会在拉起服务前先执行：simadmin-pin unlock <pin_code>
+# 手动管理 PIN：simadmin-pin status | unlock <PIN> | enable <PIN> | disable <PIN> | change <旧> <新>
+option pin_auto_unlock '0'
+# 自动解锁使用的 PIN1（4-8 位数字）。未开启 pin_auto_unlock 时留空。
+option pin_code ''

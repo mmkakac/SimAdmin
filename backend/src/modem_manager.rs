@@ -25,7 +25,7 @@ use crate::{
         CallSettingsResponse, CellInfo, CellLocationInfo, CellLocationResponse, CellsResponse,
         DataPathHealth, DeviceInfoResponse, NetworkInfoResponse, NetworkInterfaceInfo,
         OperatorInfo, OperatorListResponse, RadioMode, RadioModeResponse, ServingCell,
-        SetApnRequest, SignalStrengthResponse, SimInfoResponse,
+        SetApnRequest, SignalStrengthResponse, SimInfoResponse, SimPinStatus,
     },
     serial::with_serial,
     system_event::{
@@ -2452,6 +2452,179 @@ async fn get_cells_data_qmicli(
     )
     .await?;
     Ok(parse_qmicli_cell_location_output(&output))
+}
+
+// ---------------------------------------------------------------------------
+// SIM PIN 管理
+// ---------------------------------------------------------------------------
+
+/// ModemManager 的 MMModemLock 枚举值到前端展示字符串的映射
+fn sim_lock_status_name(lock: u32) -> &'static str {
+    match lock {
+        1 => "none",
+        2 => "sim-pin",
+        3 => "sim-pin2",
+        4 => "sim-puk",
+        5 => "sim-puk2",
+        6 => "ph-sim-pin",
+        7 => "ph-sim-puk",
+        8 => "ph-net-pin",
+        9 => "ph-net-puk",
+        10 => "ph-net-subset-pin",
+        11 => "ph-net-subset-puk",
+        12 => "ph-provider-pin",
+        13 => "ph-provider-puk",
+        14 => "ph-corp-pin",
+        15 => "ph-corp-puk",
+        _ => "unknown",
+    }
+}
+
+/// 供 handler 层复用的 PIN 格式校验
+pub fn validate_pin_format_public(pin: &str) -> Result<(), String> {
+    validate_pin_format(pin, "PIN 码")
+}
+
+fn validate_pin_format(pin: &str, label: &str) -> Result<(), String> {
+    let trimmed = pin.trim();
+    if trimmed.len() < 4 || trimmed.len() > 8 || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("{label} 必须是 4-8 位数字"));
+    }
+    Ok(())
+}
+
+fn map_mm_pin_error(err: String) -> String {
+    let lower = err.to_lowercase();
+    if lower.contains("incorrectpassword") || lower.contains("incorrect password") {
+        return "PIN 码错误".to_string();
+    }
+    if lower.contains("sim-puk") || lower.contains("pukrequired") {
+        return "SIM 卡已被 PUK 锁定，请用 PUK 码解锁".to_string();
+    }
+    if lower.contains("sim-pin") || lower.contains("pinrequired") {
+        return "SIM 卡已锁定，需要输入 PIN 码".to_string();
+    }
+    if lower.contains("notauthorized") || lower.contains("wrongstate") {
+        return "当前状态不允许该操作（SIM 可能未就绪或已锁定）".to_string();
+    }
+    err
+}
+
+async fn sim_proxy(conn: &Connection) -> Result<(String, String), String> {
+    let modem_path = find_modem_path(conn).await.map_err(|e| e.to_string())?;
+    let sim_path = get_sim_path(conn, &modem_path)
+        .await
+        .map_err(|e| e.to_string())?;
+    if sim_path.is_empty() || sim_path == "/" {
+        return Err("未检测到 SIM 卡".to_string());
+    }
+    Ok((modem_path, sim_path))
+}
+
+/// 读取当前 SIM 的锁卡状态与解锁剩余次数
+pub async fn get_sim_pin_status(conn: &Connection) -> Result<SimPinStatus, String> {
+    let (modem_path, _sim_path) = sim_proxy(conn).await?;
+    let props = get_all_properties(conn, &modem_path, MM_MODEM)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let lock = props.get("UnlockRequired").map(extract_u32).unwrap_or(1);
+    let retries: HashMap<u32, u32> = props
+        .get("UnlockRetries")
+        .and_then(|value| HashMap::<u32, u32>::try_from(value.clone()).ok())
+        .unwrap_or_default();
+
+    Ok(SimPinStatus {
+        present: true,
+        lock_status: sim_lock_status_name(lock).to_string(),
+        pin_required: matches!(lock, 2 | 3),
+        pin1_retries: retries.get(&2).copied(),
+        puk1_retries: retries.get(&4).copied(),
+        pin2_retries: retries.get(&3).copied(),
+        puk2_retries: retries.get(&5).copied(),
+        auto_unlock: false,
+    })
+}
+
+/// 发送 PIN1 解锁 SIM 卡
+pub async fn send_sim_pin(conn: &Connection, pin: &str) -> Result<(), String> {
+    validate_pin_format(pin, "PIN 码")?;
+    let (_modem_path, sim_path) = sim_proxy(conn).await?;
+    let proxy = Proxy::new(conn, MM_SERVICE, sim_path.as_str(), MM_SIM)
+        .await
+        .map_err(|e| e.to_string())?;
+    let result: zbus::Result<()> = proxy.call("SendPin", &(pin.trim().to_string(),)).await;
+    result.map_err(|e| map_mm_pin_error(e.to_string()))?;
+    info!("SIM PIN unlocked via ModemManager");
+    Ok(())
+}
+
+/// 启用或关闭 PIN1 校验（需要当前 PIN）
+pub async fn set_sim_pin_enabled(conn: &Connection, pin: &str, enabled: bool) -> Result<(), String> {
+    validate_pin_format(pin, "PIN 码")?;
+    let (_modem_path, sim_path) = sim_proxy(conn).await?;
+    let proxy = Proxy::new(conn, MM_SERVICE, sim_path.as_str(), MM_SIM)
+        .await
+        .map_err(|e| e.to_string())?;
+    let result: zbus::Result<()> = proxy
+        .call("EnablePin", &(pin.trim().to_string(), enabled))
+        .await;
+    result.map_err(|e| map_mm_pin_error(e.to_string()))?;
+    info!(enabled, "SIM PIN state changed via ModemManager");
+    Ok(())
+}
+
+/// 修改 PIN1（需要旧 PIN）
+pub async fn change_sim_pin(conn: &Connection, old_pin: &str, new_pin: &str) -> Result<(), String> {
+    validate_pin_format(old_pin, "旧 PIN 码")?;
+    validate_pin_format(new_pin, "新 PIN 码")?;
+    let (_modem_path, sim_path) = sim_proxy(conn).await?;
+    let proxy = Proxy::new(conn, MM_SERVICE, sim_path.as_str(), MM_SIM)
+        .await
+        .map_err(|e| e.to_string())?;
+    let result: zbus::Result<()> = proxy
+        .call(
+            "ChangePin",
+            &(old_pin.trim().to_string(), new_pin.trim().to_string()),
+        )
+        .await;
+    result.map_err(|e| map_mm_pin_error(e.to_string()))?;
+    info!("SIM PIN changed via ModemManager");
+    Ok(())
+}
+
+/// 开机自动解锁：在配置里开启了 auto_unlock 且填了 PIN 时，等 SIM 处于 PIN 锁定状态就发送 PIN。
+/// 返回是否真正执行了解锁。
+pub async fn try_auto_unlock_sim_pin(conn: &Connection, config: &ConfigManager) -> bool {
+    let current = config.get_config();
+    if !current.sim_pin.auto_unlock {
+        return false;
+    }
+    let pin = current.sim_pin.pin.trim().to_string();
+    if pin.is_empty() {
+        return false;
+    }
+    match get_sim_pin_status(conn).await {
+        Ok(status) => {
+            if !status.pin_required {
+                return false;
+            }
+            match send_sim_pin(conn, &pin).await {
+                Ok(()) => {
+                    info!("SIM PIN auto-unlocked on startup");
+                    true
+                }
+                Err(err) => {
+                    warn!(error = %err, "SIM PIN auto-unlock failed");
+                    false
+                }
+            }
+        }
+        Err(err) => {
+            warn!(error = %err, "SIM PIN auto-unlock skipped: SIM status unavailable");
+            false
+        }
+    }
 }
 
 #[cfg(test)]

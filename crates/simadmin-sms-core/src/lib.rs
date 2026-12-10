@@ -18,7 +18,8 @@ pub use normalization::{
 };
 pub use outbound::{estimate_sms_segments, SmsEncoding, SmsSegmentEstimate};
 pub use rules::{
-    evaluate_rule_matcher, is_in_quiet_hours, MatcherOperator, QuietHoursSchedule, RuleMatcher,
+    evaluate_rule_matcher, evaluate_rule_matcher_multi, is_in_quiet_hours, MatcherOperator,
+    QuietHoursSchedule, RuleMatcher,
 };
 pub use template::{
     clean_empty_verification_code_template, contains_verification_code_placeholder,

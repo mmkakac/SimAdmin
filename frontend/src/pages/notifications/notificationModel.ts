@@ -423,7 +423,7 @@ export function createRule(type: NotificationEventType, channelIds: string[]): N
     type,
     name: `默认${eventLabel(type)}规则`,
     enabled: true,
-    matcher: { field: 'summary', operator: 'always', value: '' },
+    matcher: { field: 'summary', operator: 'always', value: '', values: [] },
     channel_ids: channelIds,
     event_codes: type === 'system_event' ? defaultSystemEventCodes() : type === 'automation' ? defaultAutomationEventCodes() : [],
     device_status_items: type === 'device_status' ? defaultDeviceStatusItems() : [],
