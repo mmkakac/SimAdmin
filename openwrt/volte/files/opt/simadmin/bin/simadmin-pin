@@ -130,6 +130,14 @@ do_unlock() {
 	[ -n "$pin" ] || { echo "用法：$PROG unlock <PIN>" >&2; exit 2; }
 	ensure_modem || die "未检测到 modem"
 	guard_pin1_only "$2"
+
+	# 关键：只有在 PIN1 真的被锁时才发校验。
+	# lock=sim-pin2 / sim-puk2 时 PIN1 一般早已解锁（网络已注册），
+	# 再发 PIN 既没用，又可能被固件当 PIN2 记一次，所以直接跳过。
+	if ! pin1_is_locked; then
+		echo "SIM 已是解锁状态（PIN1 正常，lock=$(current_lock) state=$(modem_state)），未发送任何校验"
+		return 0
+	fi
 	sim=$(sim_path)
 	[ -n "$sim" ] || sim=any
 
@@ -151,7 +159,7 @@ do_unlock() {
 				return 0
 				;;
 		esac
-		die "解锁失败：$out"
+		die_with_hint "解锁失败：$out"
 	fi
 
 	if out=$(mmcli -i "$sim" --pin="$pin" 2>&1); then
@@ -206,6 +214,34 @@ query_pin_protection() {
 	esac
 }
 
+# modem 整体状态（connected / registered / disabled / locked ...）
+modem_state() {
+	mmcli -m any 2>/dev/null | sed -n 's/.*| *state: *//p' | head -n 1
+}
+
+# PIN1 是否真的被锁着（只有这种情况才值得发一次 PIN）。
+# lock 字段只反映"哪一类验证排在前面"，PIN2/PUK2 的时候 PIN1 往往早就解锁了，
+# 这时任何 PIN 校验都是白跑，而且可能被固件记到 PIN2 头上。
+pin1_is_locked() {
+	[ "$(current_lock)" = "sim-pin" ] && return 0
+	case "$(modem_state)" in
+		locked) return 0 ;;
+	esac
+	return 1
+}
+
+# 遇到 PUK2 相关的拒绝时，换成一句能看懂的话（否则用户会以为是自己 PIN 输错）
+die_with_hint() {
+	msg=$1
+	case "$msg" in
+		*SimPuk2*|*"PUK2 required"*|*"SIM PUK2"*)
+			die "模组当前要求 PUK2（卡上 PIN2 已锁死），PIN1 的校验类操作此时会被拒绝。原始错误：$msg
+说明：PIN2 只影响固定拨号等业务，不影响打电话/短信/VoLTE/上网。要彻底恢复请用 PUK2 解锁，或忽略它。"
+			;;
+	esac
+	die "$msg"
+}
+
 # 当前锁状态（人可读解析，不依赖 -K）
 current_lock() {
 	mmcli -m any 2>/dev/null | sed -n 's/.*| *lock: *//p' | head -n 1
@@ -250,7 +286,7 @@ do_enable_disable() {
 			echo "PIN 校验已经是开启状态"
 			return 0
 		fi
-		die "${want_word}失败：$out"
+		die_with_hint "${want_word}失败：$out"
 	fi
 
 	if out=$(mmcli -i "$sim" "$flag" --pin="$pin" 2>&1); then
@@ -270,7 +306,7 @@ do_enable_disable() {
 			die "${want_word}失败：QMI 报 NoEffect，AT 通道也不被接受，说明模组固件不支持设置 PIN 保护"
 			;;
 	esac
-	die "$action 失败：$out"
+	die_with_hint "$action 失败：$out"
 }
 
 do_change() {
@@ -286,7 +322,7 @@ do_change() {
 			echo "PIN 已修改（AT 通道，仅 PIN1）"
 			return 0
 		fi
-		die "修改失败：$out"
+		die_with_hint "修改失败：$out"
 	fi
 
 	if out=$(mmcli -i "$sim" --change-pin="$new" --pin="$old" 2>&1); then
@@ -343,11 +379,19 @@ do_boot() {
 		exit 3
 	fi
 
-	if do_unlock "$pin" auto >/dev/null 2>&1; then
-		log "开机自动解锁成功"
+	# 只在 PIN1 真的被锁时才动。PIN2/PUK2 与 PIN1 无关，绝不能因此发校验。
+	if ! pin1_is_locked; then
+		msg="PIN1 已是解锁状态（lock=$(current_lock) state=$(modem_state)），未发送任何校验"
+		log "跳过自动解锁：$msg"
+		echo "$msg"
 		exit 0
 	fi
-	log "开机自动解锁失败（PIN 是否正确 / 是否已被 PUK 锁定）"
+
+	if boot_out=$(do_unlock "$pin" auto 2>&1); then
+		log "开机自动解锁成功：$boot_out"
+		exit 0
+	fi
+	log "开机自动解锁失败：${boot_out:-无输出}"
 	exit 1
 }
 
