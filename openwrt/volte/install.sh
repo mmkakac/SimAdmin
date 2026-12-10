@@ -31,6 +31,43 @@ chmod 755 "$INSTALL_DIR/simadmin"
 cp -f "$BUNDLE_DIR/files/opt/simadmin/bin/"* "$INSTALL_DIR/bin/"
 chmod 755 "$INSTALL_DIR/bin/"*
 
+# ---------------------------------------------------------------
+# 网页端 SIM PIN 面板
+# VoLTE 版前端是闭源的，没法加页面，于是：
+#   1) 面板脚本放进 $INSTALL_DIR/www，并注入到 index.html
+#   2) 真正的接口由 uhttpd 的 CGI 提供（/cgi-bin/simadmin-pin）
+# ---------------------------------------------------------------
+install_pin_panel() {
+	[ -f "$BUNDLE_DIR/files/opt/simadmin/pin-web/simadmin-pin.js" ] || return 0
+
+	if [ -d "$INSTALL_DIR/www" ]; then
+		cp -f "$BUNDLE_DIR/files/opt/simadmin/pin-web/simadmin-pin.js" "$INSTALL_DIR/www/simadmin-pin.js"
+		IDX="$INSTALL_DIR/www/index.html"
+		if [ -f "$IDX" ] && ! grep -q 'simadmin-pin.js' "$IDX"; then
+			sed -i 's#</body>#<script src="/simadmin-pin.js" defer></script></body>#' "$IDX"
+			echo "==> 已在网页注入 SIM PIN 面板脚本"
+		fi
+	else
+		echo "!! 警告：未找到 $INSTALL_DIR/www，网页端 PIN 面板不可用（仍可用 simadmin-pin 命令）"
+	fi
+
+	mkdir -p /www/cgi-bin
+	cp -f "$BUNDLE_DIR/files/www/cgi-bin/simadmin-pin" /www/cgi-bin/simadmin-pin
+	chmod 755 /www/cgi-bin/simadmin-pin
+
+	# uhttpd 默认没配 cgi_prefix 时补上，否则 CGI 不会被当脚本执行
+	if command -v uci >/dev/null 2>&1 && uci -q get uhttpd.main >/dev/null 2>&1; then
+		if [ -z "$(uci -q get uhttpd.main.cgi_prefix)" ]; then
+			uci set uhttpd.main.cgi_prefix='/cgi-bin'
+			uci commit uhttpd
+			/etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
+			echo "==> 已为 uhttpd 启用 /cgi-bin"
+		fi
+	fi
+}
+
+install_pin_panel
+
 cp -f "$BUNDLE_DIR/files/etc/init.d/simadmin" /etc/init.d/simadmin
 chmod 755 /etc/init.d/simadmin
 
@@ -94,6 +131,10 @@ cat <<'EOF'
    查看日志：logread -f | grep simadmin
 
 4) VoLTE 开关在「仪表盘 / SIM 卡管理 → VoLTE」，首次打开会自动选 IMS APN 并注册。
+
+5) SIM PIN 设置：网页右下角「SIM PIN」浮动按钮（接口走 /cgi-bin/simadmin-pin，需要 uhttpd 在跑）。
+   命令行等价：simadmin-pin status | unlock <PIN> | enable <PIN> | disable <PIN> | change <旧> <新>
+   开机自动解锁：uci set simadmin.main.pin_auto_unlock='1' / pin_code='1234' / uci commit simadmin
 
 注意：/etc/config/simadmin 的 data_dir 默认 /opt/simadmin，
 若 /opt 在只读分区，请改到 /etc/simadmin 或 /root/simadmin。

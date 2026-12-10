@@ -1,0 +1,127 @@
+#!/bin/sh
+# simadmin-pin.cgi —— 网页端 SIM PIN 管理接口（供 simadmin-pin.js 面板调用）
+#
+# 为什么是 CGI：VoLTE 版 simadmin 是闭源预编译二进制，没法给它加 HTTP 路由，
+# 所以用 uhttpd 的 CGI 在设备侧补一个极小的 API，网页面板直接调它。
+#
+# 请求：POST application/x-www-form-urlencoded
+#   action=status
+#   action=unlock&pin=1234
+#   action=enable&pin=1234
+#   action=disable&pin=1234
+#   action=change&old=1234&new=5678
+#   action=auto&enabled=1&pin=1234
+# 响应：{"status":"ok|error","message":"...","data":{...}}
+
+echo "Content-Type: application/json; charset=utf-8"
+echo "Access-Control-Allow-Origin: *"
+echo "Cache-Control: no-store"
+echo ""
+
+PIN_BIN=/opt/simadmin/bin/simadmin-pin
+
+json_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r\n'
+}
+
+reply() {
+	status=$1
+	message=$(json_escape "$2")
+	data=$3
+	[ -n "$data" ] || data='{}'
+	printf '{"status":"%s","message":"%s","data":%s}\n' "$status" "$message" "$data"
+	exit 0
+}
+
+urldecode() {
+	printf '%b' "$(printf '%s' "$1" | sed -e 's/+/ /g' -e 's/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')"
+}
+
+body=$(cat 2>/dev/null)
+
+get_field() {
+	raw=$(printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1)
+	urldecode "$raw"
+}
+
+action=$(get_field action)
+pin=$(get_field pin)
+old=$(get_field old)
+new=$(get_field new)
+enabled=$(get_field enabled)
+
+[ -n "$action" ] || reply error "缺少 action 参数"
+
+[ -x "$PIN_BIN" ] || reply error "未找到 $PIN_BIN（请重新执行 install.sh）"
+
+# 读取 modem 锁状态，返回 key=value 供面板展示
+modem_lock() {
+	modem=$(mmcli -L 2>/dev/null | sed -n 's#.*\(/org/freedesktop/ModemManager1/Modem/[0-9][0-9]*\).*#\1#p' | head -n 1)
+	[ -n "$modem" ] || return 1
+	mmcli -m "$modem" -K 2>/dev/null | sed -n 's/^modem\.unlock-required *: *//p' | head -n 1
+}
+
+retries_info() {
+	modem=$(mmcli -L 2>/dev/null | sed -n 's#.*\(/org/freedesktop/ModemManager1/Modem/[0-9][0-9]*\).*#\1#p' | head -n 1)
+	[ -n "$modem" ] || return 1
+	mmcli -m "$modem" -K 2>/dev/null | sed -n 's/^modem\.unlock-retries *: *//p' | head -n 1
+}
+
+case "$action" in
+	status)
+		lock=$(modem_lock)
+		if [ -z "$lock" ]; then
+			reply error "未检测到 modem（ModemManager 可能还没就绪）" '{"lock":"unknown"}'
+		fi
+		retries=$(retries_info)
+		auto_unlock=$(uci -q get simadmin.main.pin_auto_unlock 2>/dev/null)
+		[ "$auto_unlock" = "1" ] && auto_json=true || auto_json=false
+		reply ok "Success" "{\"lock\":\"$(json_escape "$lock")\",\"retries\":\"$(json_escape "$retries")\",\"auto_unlock\":$auto_json}"
+		;;
+	unlock)
+		[ -n "$pin" ] || reply error "请填写 PIN 码"
+		out=$("$PIN_BIN" unlock "$pin" 2>&1)
+		[ $? -eq 0 ] && reply ok "$out" || reply error "$out"
+		;;
+	enable)
+		[ -n "$pin" ] || reply error "请填写 PIN 码"
+		out=$("$PIN_BIN" enable "$pin" 2>&1)
+		[ $? -eq 0 ] && reply ok "PIN 码校验已开启" || reply error "$out"
+		;;
+	disable)
+		[ -n "$pin" ] || reply error "请填写 PIN 码"
+		out=$("$PIN_BIN" disable "$pin" 2>&1)
+		[ $? -eq 0 ] && reply ok "PIN 码校验已关闭" || reply error "$out"
+		;;
+	change)
+		[ -n "$old" ] && [ -n "$new" ] || reply error "请填写旧 PIN 和新 PIN"
+		out=$("$PIN_BIN" change "$old" "$new" 2>&1)
+		code=$?
+		# 改了 PIN 且开着自动解锁时，同步 uci 里保存的 pin_code，避免下次开机用旧码
+		if [ $code -eq 0 ]; then
+			if [ "$(uci -q get simadmin.main.pin_auto_unlock 2>/dev/null)" = "1" ]; then
+				uci set simadmin.main.pin_code="$new"
+				uci commit simadmin
+			fi
+			reply ok "PIN 码已修改" "{}"
+		fi
+		reply error "$out"
+		;;
+	auto)
+		case "$enabled" in
+			1|true|yes) want=1 ;;
+			0|false|no|'') want=0 ;;
+			*) reply error "enabled 参数不合法" ;;
+		esac
+		if [ "$want" = "1" ] && [ -z "$pin" ]; then
+			reply error "开启自动解锁需要填写 PIN 码"
+		fi
+		uci set simadmin.main.pin_auto_unlock="$want"
+		[ -n "$pin" ] && uci set simadmin.main.pin_code="$pin"
+		uci commit simadmin
+		reply ok "$([ "$want" = "1" ] && echo '已开启开机自动解锁' || echo '已关闭开机自动解锁')" "{\"auto_unlock\":$([ "$want" = "1" ] && echo true || echo false)}"
+		;;
+	*)
+		reply error "未知 action: $action"
+		;;
+esac
