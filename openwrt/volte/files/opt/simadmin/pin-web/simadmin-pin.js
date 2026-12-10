@@ -94,7 +94,7 @@
     'sim-pin': 'PIN1 已锁定',
     'sim-pin2': 'PIN2 已锁定',
     'sim-puk': 'PIN1 已锁死，需 PUK1',
-    'sim-puk2': 'PIN2 已锁死，需 PUK2'
+    'sim-puk2': 'PIN2 已锁死（需 PUK2，不影响 PIN1 与正常使用）'
   };
 
   function refresh() {

@@ -64,32 +64,41 @@ ensure_modem() {
 }
 
 # ---- 安全闸门 ----------------------------------------------------------
-# 只允许对 PIN1(sim-pin) 做解锁/改码/开关；其它锁状态一律不碰。
-# 教训：一旦 modem 报出 sim-pin2 / sim-puk*，继续尝试会消耗 PIN2/PUK 的
-# 剩余次数，把卡彻底锁死（需要 PUK2 甚至换卡）。
+# 目标是"绝不误伤 PIN2/PUK"，而不是"一有异常就全禁"。
+# ModemManager 的 lock 字段表示"当前是哪一类验证挡住/被锁死"，其中：
+#   sim-puk2  = 卡上的 PIN2 被锁死（需要 PUK2），PIN1 完全正常，可以放心操作
+#   sim-puk   = PIN1 被锁死（需要 PUK1），这时任何 PIN 操作都没意义
+# 所以 sim-puk2 只提示、不拦截；真正会吃 PIN2/PUK2 次数的只有"发 PIN2 校验"
+# 这个动作，而本工具从来不发 PIN2。
 pin1_retries_left() {
 	r=$(mmcli -m any 2>/dev/null | sed -n 's/.*| *unlock retries: *//p' | head -n 1)
-	# 形如 "pin1: 3, puk1: 10, pin2: 3, puk2: 10"
-	printf '%s\n' "$r" | sed -n 's/.*pin1: *\([0-9][0-9]*\).*/\1/p'
+	# 形如 "sim-pin (3), sim-puk (10), sim-pin2 (0), sim-puk2 (10)"
+	printf '%s\n' "$r" | sed -n 's/.*sim-pin *(\([0-9][0-9]*\)).*/\1/p'
 }
 
-guard_pin1_only() {
+guard_pin1_only() { # $1=auto 时更严格（用于开机自动解锁）
+	mode=$1
 	lock=$(current_lock)
+	left=$(pin1_retries_left)
+
 	case "$lock" in
 		sim-pin2)
-			die "当前 SIM 要求 PIN2 校验（lock=sim-pin2）。本工具不操作 PIN2，已中止；请勿在此面板输入 PIN2，多次失败会把卡锁死。"
+			die "这张卡当前要求 PIN2 校验（lock=sim-pin2）。本工具不操作 PIN2，已中止——继续试会消耗 PIN2 次数。"
 			;;
-		sim-puk*|ph-*puk*)
-			die "SIM 已被 PUK 锁定（lock=$lock），必须用 PUK 码解锁，工具不再尝试。"
+		sim-puk|ph-sim-puk|ph-fsim-puk)
+			die "PIN1 已被锁死（lock=$lock），只能拿 PUK1 解锁，本工具不再尝试。"
 			;;
-		'')
-			return 0 ;;
-		sim-pin|none|sim-pin|none)
+		sim-puk2|ph-sim-puk2|ph-net-puk2|ph-fsim-puk2)
+			# PIN2 被锁死不影响 PIN1，只记一条日志，不拦
+			log "提示：PIN2 已锁死（lock=$lock），不影响 PIN1 操作；本工具不会发送 PIN2"
 			;;
 	esac
-	left=$(pin1_retries_left)
+
 	if [ -n "$left" ] && [ "$left" -le 2 ] 2>/dev/null; then
-		die "PIN1 剩余尝试次数只剩 $left 次，已中止自动解锁（避免锁死）。请人工核对 PIN 后再手动解锁。"
+		if [ "$mode" = "auto" ]; then
+			die "PIN1 只剩 $left 次尝试，已中止自动解锁（避免锁死），请人工核对 PIN 后再手动解锁。"
+		fi
+		log "警告：PIN1 只剩 $left 次尝试，请确认 PIN 正确再点"
 	fi
 	return 0
 }
@@ -117,7 +126,7 @@ do_unlock() {
 	pin=$1
 	[ -n "$pin" ] || { echo "用法：$PROG unlock <PIN>" >&2; exit 2; }
 	ensure_modem || die "未检测到 modem"
-	guard_pin1_only
+	guard_pin1_only "$2"
 	sim=$(sim_path)
 	[ -n "$sim" ] || sim=any
 	if out=$(mmcli -i "$sim" --pin="$pin" 2>&1); then
@@ -288,7 +297,7 @@ do_boot() {
 		exit 3
 	fi
 
-	if do_unlock "$pin" >/dev/null 2>&1; then
+	if do_unlock "$pin" auto >/dev/null 2>&1; then
 		log "开机自动解锁成功"
 		exit 0
 	fi
