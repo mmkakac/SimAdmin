@@ -11,7 +11,8 @@ use crate::modem_manager::{
 use crate::notification::NotificationSender;
 use futures_util::StreamExt;
 use simadmin_device_runtime::{ModemContext, ReceivedSms as IncomingSms};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::mpsc;
 use tokio::time::{Duration, MissedTickBehavior};
 use tracing::{info, warn};
@@ -23,6 +24,11 @@ const MM_MESSAGING: &str = "org.freedesktop.ModemManager1.Modem.Messaging";
 const SMS_DELETE_DELAY_SECS: u64 = 5;
 const MODEM_RETRY_DELAY_SECS: u64 = 5;
 const SMS_POLL_INTERVAL_SECS: u64 = 15;
+/// 同一个 SMS 对象连续读取失败多少次后放弃并删除。
+/// ModemManager 里的 SMS 对象只有在被删除后才会消失，读取失败就 `return` 会让它永远留着：
+/// 轮询每 15 秒全量扫一遍，对象越积越多，最终 D-Bus/MM 被拖垮（长期运行后短信转发失效）。
+/// 20 次 ≈ 5 分钟，足够跨过 MM 重启/临时忙，又不至于让坏对象赖着不放。
+const SMS_READ_FAILURE_MAX_ATTEMPTS: u32 = 20;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SmsIngestMode {
@@ -97,6 +103,22 @@ async fn read_sms_content(
         .ok()?
 }
 
+fn sms_read_failures() -> &'static Mutex<HashMap<String, u32>> {
+    static FAILURES: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+    FAILURES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn note_sms_read_failure(sms_path: &str) -> u32 {
+    let mut map = sms_read_failures().lock().unwrap();
+    let counter = map.entry(sms_path.to_string()).or_insert(0);
+    *counter += 1;
+    *counter
+}
+
+fn clear_sms_read_failure(sms_path: &str) {
+    sms_read_failures().lock().unwrap().remove(sms_path);
+}
+
 fn schedule_sms_delete(conn: &Connection, modem_path: &str, sms_path: String) {
     let conn_clone = conn.clone();
     let modem_path = modem_path.to_string();
@@ -122,8 +144,19 @@ async fn process_sms_path(
     forward_reconciled_new_sms: bool,
 ) {
     let Some(incoming) = read_sms_content(conn, modem_path, sms_path).await else {
+        let attempts = note_sms_read_failure(sms_path);
+        if attempts >= SMS_READ_FAILURE_MAX_ATTEMPTS {
+            warn!(
+                path = %sms_path,
+                attempts,
+                "Unreadable SMS object reached retry limit, deleting from ModemManager"
+            );
+            clear_sms_read_failure(sms_path);
+            schedule_sms_delete(conn, modem_path, sms_path.to_string());
+        }
         return;
     };
+    clear_sms_read_failure(sms_path);
 
     let marker = sms_marker(&incoming);
     let timestamp = sms_timestamp(&incoming, mode);

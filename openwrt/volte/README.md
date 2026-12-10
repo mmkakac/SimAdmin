@@ -111,6 +111,35 @@ uci commit simadmin
 
 注意：`pin_code` 明文保存在 `/etc/config/simadmin`（root 可读），请按需限制设备访问权限。
 
+## 长期运行排障（跑几天后 VoLTE 断 / 短信不发）
+
+现象：连续运行 7-8 天后，VoLTE 注册不上、短信转发发不出去，看起来像"没网了"。
+
+最可能的原因（源码层面已确认）：ModemManager 的 SMS 对象只有被显式删除才会消失。
+simadmin 收到短信后是「读内容 → 入库 → 延时 5 秒删除」，**一旦读内容失败就直接 return**，
+对象永远留在 MM 里；而短信轮询每 15 秒全量扫一遍，滞留对象越积越多，最终把 D-Bus / MM
+拖慢到超时，短信转发先失效，IMS 注册随后也拿不到 modem。
+
+两个现成工具：
+
+```sh
+simadmin-diag        # 出问题时跑，生成 /tmp/simadmin-diag-*.txt（内存/句柄/SMS对象/conntrack/日志）
+simadmin-sms-sweep   # 清掉滞留的短信对象（连续两次扫描都在的才删，不会误删正常短信）
+```
+
+建议把清理挂成轻量定时任务（不是常驻进程，一次跑完就退出）：
+
+```sh
+echo '*/30 * * * * /opt/simadmin/bin/simadmin-sms-sweep >/dev/null 2>&1' >> /etc/crontabs/root
+/etc/init.d/cron enable && /etc/init.d/cron restart
+```
+
+其它需要看的指标（diag 脚本都会采集）：
+
+- `nf_conntrack_count` 接近 `nf_conntrack_max` → 连接跟踪表满，表现就是"有信号但没网"
+- `simadmin` 的 RSS 持续上涨 / fd 数持续上涨 → 进程级泄漏，定时 `restart` 可缓解
+- `mmcli -m any` 里 `state: disabled` → 模组被打回禁用，`mmcli -m any -e` 拉回来
+
 ## 已知限制
 
 - `secondary-qmi-init`（DATA6 / RPMSG 双 QMI 通道）依赖 systemd unit，OpenWrt 上不安装。

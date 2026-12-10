@@ -1,0 +1,65 @@
+#!/bin/sh
+# simadmin-sms-sweep —— 清理 ModemManager 里"卡住"的短信对象
+#
+# 背景：ModemManager 的 SMS 对象只有被显式删除才会消失。simadmin 的处理流程是
+# 「读内容 → 入库 → 延时 5 秒删除」，一旦读内容失败就直接 return，对象会永远留在
+# MM 里；而轮询每 15 秒全量扫一遍，于是对象越积越多，最终把 D-Bus / MM 拖死——
+# 表现就是跑上一周左右"短信转发发不出去"，并可能连带 VoLTE 注册失败。
+#
+# 判据（安全，不会误删正常短信）：
+#   连续两次扫描都还在的短信对象 → 说明超过一个扫描周期都没被处理，属于卡死对象。
+#   正常短信在 5 秒内就会被 simadmin 删除，不会连续两次被看到。
+#
+# 用法：
+#   simadmin-sms-sweep            执行一次清理
+#   simadmin-sms-sweep --dry-run  只报告，不删除
+#
+# 建议每 30 分钟跑一次（写进 root 的 crontab）：
+#   echo '*/30 * * * * /opt/simadmin/bin/simadmin-sms-sweep >/dev/null 2>&1' >> /etc/crontabs/root
+#   /etc/init.d/cron enable && /etc/init.d/cron restart
+
+STATE=/var/run/simadmin-sms-sweep.last
+DRY_RUN=0
+[ "$1" = "--dry-run" ] && DRY_RUN=1
+
+log() { logger -t simadmin-sms-sweep "$*"; echo "$*"; }
+
+list_indexes() {
+	mmcli --messaging-list-sms 2>/dev/null | sed -n 's#.*/SMS/\([0-9][0-9]*\).*#\1#p'
+}
+
+CURRENT=$(list_indexes)
+[ -n "$CURRENT" ] || { rm -f "$STATE"; exit 0; }
+
+if [ ! -f "$STATE" ]; then
+	printf '%s\n' "$CURRENT" >"$STATE"
+	log "首次扫描：当前有 $(printf '%s\n' "$CURRENT" | wc -l) 个短信对象，记录基线"
+	exit 0
+fi
+
+PREV=$(cat "$STATE")
+DELETED=0
+for idx in $CURRENT; do
+	case " $(printf '%s' "$PREV" | tr '\n' ' ') " in
+		*" $idx "*)
+			# 连续两次都在，且读不出内容 / 或已超时，就删掉
+			if [ "$DRY_RUN" = "1" ]; then
+				log "[dry-run] 疑似卡死对象 SMS/$idx，将删除"
+			else
+				if mmcli -s "$idx" >/dev/null 2>&1; then
+					log "删除滞留短信对象 SMS/$idx（超过一个扫描周期未处理）"
+				else
+					log "删除无法读取的短信对象 SMS/$idx"
+				fi
+				mmcli --messaging-delete-sms="$idx" >/dev/null 2>&1
+				DELETED=$((DELETED + 1))
+			fi
+			;;
+	esac
+done
+
+# 刷新基线：删完之后重新取一次，避免索引复用导致误判
+list_indexes >"$STATE"
+
+[ "$DELETED" -gt 0 ] && log "本次清理 $DELETED 个短信对象"
+exit 0

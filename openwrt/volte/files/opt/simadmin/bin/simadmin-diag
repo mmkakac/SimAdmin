@@ -1,0 +1,104 @@
+#!/bin/sh
+# simadmin-diag —— 长期运行（7-8 天）后异常时的取证脚本
+#
+# 用法：sh /opt/simadmin/bin/simadmin-diag
+# 输出：/tmp/simadmin-diag-<时间>.txt，把这个文件内容发出来即可定位问题。
+#
+# 覆盖：内存/句柄泄漏、ModemManager 短信对象堆积、conntrack 表满、
+#       modem 状态、VoLTE 引擎日志、磁盘、路由/DNS。
+
+STAMP=$(date +%Y%m%d-%H%M%S)
+OUT="/tmp/simadmin-diag-$STAMP.txt"
+
+sec() { echo "" >>"$OUT"; echo "===== $* =====" >>"$OUT"; }
+
+sec "时间 / 负载"
+date >>"$OUT" 2>&1
+uptime >>"$OUT" 2>&1
+cat /proc/loadavg >>"$OUT" 2>&1
+
+sec "内存"
+free -m >>"$OUT" 2>&1
+grep -E 'MemTotal|MemFree|MemAvailable|Cached|SwapTotal|SwapFree' /proc/meminfo >>"$OUT" 2>&1
+
+sec "磁盘"
+df -h >>"$OUT" 2>&1
+
+sec "simadmin 进程（RSS / 线程 / 句柄）"
+for pid in $(pidof simadmin); do
+	echo "pid=$pid" >>"$OUT"
+	grep -E 'VmRSS|VmSize|Threads' /proc/$pid/status >>"$OUT" 2>&1
+	echo -n "open fd: " >>"$OUT"
+	ls /proc/$pid/fd 2>/dev/null | wc -l >>"$OUT" 2>&1
+	echo -n "start: " >>"$OUT"
+	cat /proc/$pid/stat 2>/dev/null | awk '{print "stat_utime="$14" stime="$15}' >>"$OUT" 2>&1
+done
+
+sec "ModemManager 进程"
+for pid in $(pidof ModemManager); do
+	grep -E 'VmRSS|Threads' /proc/$pid/status >>"$OUT" 2>&1
+done
+
+sec "Top 10 CPU/内存"
+top -b -n 1 2>/dev/null | head -n 18 >>"$OUT" 2>&1
+
+sec "modem 列表"
+mmcli -L >>"$OUT" 2>&1
+
+sec "modem 状态"
+mmcli -m any 2>&1 | sed -n '1,60p' >>"$OUT"
+
+sec "SIM 锁 / 重试"
+mmcli -m any -K 2>/dev/null | grep -E 'modem\.(unlock-required|unlock-retries|state|access-technologies|signal-quality)' >>"$OUT" 2>&1
+
+sec "MM 短信对象（堆积排查，关键）"
+mmcli --messaging-list-sms >>"$OUT" 2>&1
+echo -n "SMS 对象数量: " >>"$OUT"
+mmcli --messaging-list-sms 2>/dev/null | grep -c 'SMS/' >>"$OUT" 2>&1
+
+sec "MM 短信对象明细（最多 5 条，看是否能读出内容）"
+i=0
+for idx in $(mmcli --messaging-list-sms 2>/dev/null | sed -n 's#.*/SMS/\([0-9][0-9]*\).*#\1#p' | head -5); do
+	echo "--- SMS/$idx ---" >>"$OUT"
+	mmcli -s "$idx" 2>&1 | sed -n '1,20p' >>"$OUT"
+	i=$((i + 1))
+done
+
+sec "conntrack（表满会表现为网络全断）"
+echo -n "count = " >>"$OUT"
+cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null >>"$OUT" 2>&1
+echo -n "max   = " >>"$OUT"
+cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null >>"$OUT" 2>&1
+
+sec "接口 / 地址"
+ip -br addr >>"$OUT" 2>&1
+ip -s link show wwan0 2>/dev/null | head -n 12 >>"$OUT" 2>&1
+ip route >>"$OUT" 2>&1
+
+sec "连通性"
+ping -c 2 -W 2 223.5.5.5 >>"$OUT" 2>&1
+nslookup www.baidu.com 127.0.0.1 >>"$OUT" 2>&1
+
+sec "VoLTE / IMS 相关日志（最近 120 行）"
+logread 2>/dev/null | grep -iE 'volte|ims|simadmin|p-cscf|register' | tail -n 120 >>"$OUT" 2>&1
+
+sec "ModemManager 日志（最近 60 行）"
+logread 2>/dev/null | grep -i 'modemmanager' | tail -n 60 >>"$OUT" 2>&1
+
+sec "内核报错（最近 40 行）"
+dmesg 2>/dev/null | tail -n 40 >>"$OUT" 2>&1
+
+sec "uci 配置"
+cat /etc/config/simadmin >>"$OUT" 2>&1
+
+sec "定时任务"
+crontab -l >>"$OUT" 2>&1
+
+echo ""
+echo "已生成：$OUT"
+echo "把它贴出来（或 scp 出来）即可定位。"
+echo "常见判断："
+echo "  - SMS 对象数量 >> 0 且持续增长 → 短信对象堆积（可跑 simadmin-sms-sweep）"
+echo "  - conntrack count 接近 max      → 连接跟踪表满，需调大 nf_conntrack_max"
+echo "  - simadmin RSS 持续上涨          → 进程泄漏，周期性重启服务可缓解"
+echo "  - modem state 一直是 disabled    → 模组被打回禁用，需 mmcli -m any -e"
